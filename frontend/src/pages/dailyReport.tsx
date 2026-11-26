@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../services/api';
-import { Card, EmptyState, PageHeader, Spinner, fmtDMY } from '../components/ui';
+import { Card, EmptyState, PageHeader, Spinner, TableScroll, fmtDMY } from '../components/ui';
 
 function todayLocalISO(): string {
   const d = new Date();
@@ -325,7 +325,7 @@ export function EmployeeDailyReport() {
             <ul className="divide-y divide-graphite-100 -my-1">
               {TILE_ORDER.map((label) => (
                 <li key={label} className="py-3 first:pt-1 last:pb-1 min-h-[3rem]">
-                  <div className="grid grid-cols-[minmax(0,1fr)_3rem_4rem_5rem] items-center gap-2 sm:gap-3">
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 sm:grid-cols-[minmax(0,1fr)_3rem_4rem_5rem] sm:gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
                         aria-hidden
@@ -349,7 +349,7 @@ export function EmployeeDailyReport() {
                       type="button"
                       title={`Edit ${label} count`}
                       aria-label={`Edit ${label} count`}
-                      className="btn-secondary !px-0 !py-1.5 !min-h-0 text-xs w-16 inline-flex justify-center text-center"
+                      className="btn-secondary text-sm w-full sm:w-16 inline-flex justify-center text-center"
                       onClick={() => { setEditingTile(editingTile === label ? null : label); setTileValue(String(effectiveFor(label))); setTileError(''); }}
                     >
                       Edit
@@ -358,7 +358,7 @@ export function EmployeeDailyReport() {
                       type="button"
                       title={tileNoteFor(label) ? `Edit ${label} note` : `Add a note for ${label}`}
                       aria-label={tileNoteFor(label) ? `Edit ${label} note` : `Add ${label} note`}
-                      className="btn-secondary !px-0 !py-1.5 !min-h-0 text-xs w-20 inline-flex justify-center text-center"
+                      className="btn-secondary text-sm w-full sm:w-20 inline-flex justify-center text-center"
                       onClick={() => { setNoteEditing(noteEditing === label ? null : label); setNoteText(tileNoteFor(label)?.remarks || ''); setNoteError(''); }}
                     >
                       {tileNoteFor(label) ? 'Note' : '+ Note'}
@@ -372,21 +372,21 @@ export function EmployeeDailyReport() {
                         step={1}
                         inputMode="numeric"
                         aria-label={`${label} count`}
-                        className="input !py-1.5 !min-h-0 max-w-[140px] tabular-nums"
+                        className="input max-w-[140px] tabular-nums"
                         value={tileValue}
                         autoFocus
                         onChange={(e) => setTileValue(e.target.value)}
                       />
                       <div className="flex gap-1.5">
-                        <button type="button" className="btn-primary !px-3 !py-1.5 !min-h-0 text-xs" disabled={tileBusy} onClick={() => saveTile(label)}>
+                        <button type="button" className="btn-primary !px-3 text-sm" disabled={tileBusy} onClick={() => saveTile(label)}>
                           {tileBusy ? '…' : 'Save'}
                         </button>
                         {isEdited(label) && (
-                          <button type="button" className="btn-secondary !px-3 !py-1.5 !min-h-0 text-xs" disabled={tileBusy} onClick={() => revertTile(label)}>
+                          <button type="button" className="btn-secondary !px-3 text-sm" disabled={tileBusy} onClick={() => revertTile(label)}>
                             Revert
                           </button>
                         )}
-                        <button type="button" className="btn-secondary !px-3 !py-1.5 !min-h-0 text-xs" disabled={tileBusy} onClick={() => { setEditingTile(null); setTileValue(''); }}>
+                        <button type="button" className="btn-secondary !px-3 text-sm" disabled={tileBusy} onClick={() => { setEditingTile(null); setTileValue(''); }}>
                           Cancel
                         </button>
                       </div>
@@ -395,7 +395,7 @@ export function EmployeeDailyReport() {
                   {noteEditing === label && (
                     <div className="mt-2 sm:pl-5">
                       <textarea
-                        className="input !py-1.5 !text-sm min-h-[60px] max-w-[520px]"
+                        className="input min-h-[60px] max-w-[520px]"
                         value={noteText}
                         maxLength={2000}
                         autoFocus
@@ -405,15 +405,15 @@ export function EmployeeDailyReport() {
                       />
                       {noteError && <p className="text-xs text-red-700 mt-1">{noteError}</p>}
                       <div className="flex gap-1.5 mt-1.5">
-                        <button type="button" className="btn-primary !px-3 !py-1.5 !min-h-0 text-xs" disabled={noteBusy} onClick={() => saveTileNote(label)}>
+                        <button type="button" className="btn-primary !px-3 text-sm" disabled={noteBusy} onClick={() => saveTileNote(label)}>
                           {noteBusy ? '…' : 'Save note'}
                         </button>
                         {tileNoteFor(label) && (
-                          <button type="button" className="btn-secondary !px-3 !py-1.5 !min-h-0 text-xs" disabled={noteBusy} onClick={() => deleteTileNote(label)}>
+                          <button type="button" className="btn-secondary !px-3 text-sm" disabled={noteBusy} onClick={() => deleteTileNote(label)}>
                             Delete
                           </button>
                         )}
-                        <button type="button" className="btn-secondary !px-3 !py-1.5 !min-h-0 text-xs" disabled={noteBusy} onClick={() => { setNoteEditing(null); setNoteText(''); }}>
+                        <button type="button" className="btn-secondary !px-3 text-sm" disabled={noteBusy} onClick={() => { setNoteEditing(null); setNoteText(''); }}>
                           Cancel
                         </button>
                       </div>
@@ -429,7 +429,7 @@ export function EmployeeDailyReport() {
                 <h3 className="text-sm font-semibold text-graphite-800">Others ({generalRemarks.length})</h3>
                 <button
                   type="button"
-                  className="btn-primary !px-0 !py-1.5 !min-h-0 text-xs w-20 inline-flex justify-center text-center"
+                  className="btn-primary text-sm w-full sm:w-20 inline-flex justify-center text-center"
                   onClick={() => { setShowForm((s) => !s); setFormError(''); }}
                   aria-label="Add remark"
                 >
@@ -489,7 +489,7 @@ export function EmployeeDailyReport() {
                             <span className="flex gap-2">
                               <button
                                 type="button"
-                                className="btn-secondary !px-3 !py-1.5 !min-h-0 text-xs"
+                                className="btn-secondary !px-3 text-sm"
                                 disabled={saving}
                                 onClick={() => { setEditingId(r.id); setEditText(r.remarks || ''); setShowForm(false); }}
                               >
@@ -497,7 +497,7 @@ export function EmployeeDailyReport() {
                               </button>
                               <button
                                 type="button"
-                                className="btn-secondary !px-3 !py-1.5 !min-h-0 text-xs !text-red-700 !border-red-200"
+                                className="btn-secondary !px-3 text-sm !text-red-700 !border-red-200"
                                 disabled={saving}
                                 onClick={() => deleteRemark(r.id)}
                               >
@@ -518,8 +518,8 @@ export function EmployeeDailyReport() {
             {newLeads.length === 0 ? (
               <EmptyState title="No new leads this day" hint="Leads assigned to you on this date will appear here." />
             ) : (
-              <div className="drag-scroll overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
-                <table className="w-full min-w-[520px] sm:min-w-0 text-sm">
+              <TableScroll minWidthClass="min-w-[520px]">
+                <table className="w-full text-sm">
                   <thead className="bg-graphite-50">
                     <tr>
                       <th className="th whitespace-nowrap">Enquiry</th>
@@ -541,7 +541,7 @@ export function EmployeeDailyReport() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </Card>
         </>

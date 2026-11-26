@@ -2,96 +2,100 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
  * Drag-to-scroll (grab and move) for wide overflow-x containers.
- * - Starts drag on primary mouse button only.
- * - Ignores drags that start on interactive elements so inputs/selects/buttons/links keep working.
- * - Suppresses the click that follows a real drag so row links don't fire accidentally.
- * - Uses a callback ref so listeners attach even when the table mounts late
- *   (after loading / after an employee is selected).
+ * - Starts on the primary mouse button only; touch uses native scrolling.
+ * - Ignores drags starting on interactive elements.
+ * - Suppresses the click that follows a real drag.
+ * - Listeners live in an effect (not only in the ref callback) so they survive
+ *   React StrictMode's mount → cleanup → mount cycle in development.
  */
 export function useDragScroll<T extends HTMLElement = HTMLDivElement>() {
   const [dragging, setDragging] = useState(false);
+  const [element, setElement] = useState<T | null>(null);
   const dragState = useRef({ active: false, startX: 0, startScroll: 0, moved: false, suppressClick: false });
-  const cleanupRef = useRef<(() => void) | null>(null);
 
-  const detach = useCallback(() => {
-    cleanupRef.current?.();
-    cleanupRef.current = null;
-  }, []);
+  const ref = useCallback((node: T | null) => setElement(node), []);
 
-  // Detach on unmount.
-  useEffect(() => detach, [detach]);
+  useEffect(() => {
+    if (!element) return;
 
-  const ref = useCallback(
-    (el: T | null) => {
-      detach();
-      if (!el) {
-        dragState.current.active = false;
-        setDragging(false);
-        return;
+    const isInteractive = (target: EventTarget | null) =>
+      (target as HTMLElement)?.closest?.(
+        'input, textarea, select, button, a, label, [role="button"], [tabindex], [contenteditable], [data-no-drag]'
+      );
+
+    let clickGuard: ReturnType<typeof setTimeout> | null = null;
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      if (isInteractive(e.target)) return;
+      // Only grab when there is actually overflow to scroll.
+      if (element.scrollWidth <= element.clientWidth + 1) return;
+      dragState.current = {
+        active: true,
+        startX: e.clientX,
+        startScroll: element.scrollLeft,
+        moved: false,
+        suppressClick: false,
+      };
+      setDragging(true);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const s = dragState.current;
+      if (!s.active) return;
+      const dx = e.clientX - s.startX;
+      if (!s.moved && Math.abs(dx) > 6) s.moved = true;
+      if (s.moved) {
+        e.preventDefault();
+        element.scrollLeft = s.startScroll - dx;
       }
+    };
 
-      const isInteractive = (target: EventTarget | null) =>
-        (target as HTMLElement)?.closest?.(
-          'input, textarea, select, button, a, [contenteditable], [data-no-drag]'
-        );
+    const endDrag = () => {
+      const s = dragState.current;
+      if (!s.active) return;
+      s.active = false;
+      // Swallow the click after a real drag, but clear the guard immediately
+      // afterwards so a drag released off-element cannot eat a later click.
+      s.suppressClick = s.moved;
+      s.moved = false;
+      setDragging(false);
+      if (s.suppressClick) {
+        if (clickGuard) clearTimeout(clickGuard);
+        clickGuard = setTimeout(() => { dragState.current.suppressClick = false; }, 0);
+      }
+    };
 
-      const onMouseDown = (e: MouseEvent) => {
-        if (e.button !== 0) return;
-        if (isInteractive(e.target)) return;
-        // Only grab when there is actually overflow to scroll.
-        if (el.scrollWidth <= el.clientWidth + 1) return;
-        dragState.current = {
-          active: true,
-          startX: e.clientX,
-          startScroll: el.scrollLeft,
-          moved: false,
-          suppressClick: false,
-        };
-        setDragging(true);
-      };
+    const onBlur = () => endDrag();
+    const onVisibility = () => { if (document.hidden) endDrag(); };
 
-      const onMouseMove = (e: MouseEvent) => {
-        const s = dragState.current;
-        if (!s.active) return;
-        const dx = e.clientX - s.startX;
-        if (!s.moved && Math.abs(dx) > 6) s.moved = true;
-        if (s.moved) {
-          e.preventDefault();
-          el.scrollLeft = s.startScroll - dx;
-        }
-      };
+    const onClickCapture = (e: MouseEvent) => {
+      if (dragState.current.suppressClick) {
+        dragState.current.suppressClick = false;
+        if (clickGuard) { clearTimeout(clickGuard); clickGuard = null; }
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
 
-      const endDrag = () => {
-        const s = dragState.current;
-        if (!s.active) return;
-        s.active = false;
-        // If we actually dragged, swallow the next click (capture phase).
-        s.suppressClick = s.moved;
-        s.moved = false;
-        setDragging(false);
-      };
+    element.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove, { passive: false });
+    window.addEventListener('mouseup', endDrag);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    element.addEventListener('click', onClickCapture, true);
 
-      const onClickCapture = (e: MouseEvent) => {
-        if (dragState.current.suppressClick) {
-          dragState.current.suppressClick = false;
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      };
-
-      el.addEventListener('mousedown', onMouseDown);
-      window.addEventListener('mousemove', onMouseMove, { passive: false });
-      window.addEventListener('mouseup', endDrag);
-      el.addEventListener('click', onClickCapture, true);
-      cleanupRef.current = () => {
-        el.removeEventListener('mousedown', onMouseDown);
-        window.removeEventListener('mousemove', onMouseMove);
-        window.removeEventListener('mouseup', endDrag);
-        el.removeEventListener('click', onClickCapture, true);
-      };
-    },
-    [detach]
-  );
+    return () => {
+      element.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', endDrag);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      element.removeEventListener('click', onClickCapture, true);
+      if (clickGuard) clearTimeout(clickGuard);
+      dragState.current.suppressClick = false;
+    };
+  }, [element]);
 
   return { ref, dragging };
 }

@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+import { useDragScroll } from '../hooks/useDragScroll';
 
 /** Plain number for money table cells; the ₹ symbol belongs in the column header. */
 export function moneyCell(n: unknown): string {
@@ -10,6 +11,26 @@ export function moneyCell(n: unknown): string {
 
 /** Money column header label, e.g. "Lead Value (₹)". */
 export const moneyHeader = (label: string) => `${label} (₹)`;
+
+/** Chart label: share of the chart total, e.g. 55%. Sub-1% keeps one decimal. */
+export function chartPercent(value: unknown, total: number): string {
+  const v = Number(value) || 0;
+  if (!(total > 0)) return '0%';
+  const p = (v / total) * 100;
+  if (p > 0 && p < 1) return `${p.toFixed(1)}%`;
+  return `${Math.round(p)}%`;
+}
+
+/** Readable label colour for a coloured slice/bar (light fills need dark text). */
+export function contrastText(hex: string): string {
+  const m = String(hex || '').replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(m)) return '#fff';
+  const r = parseInt(m.slice(0, 2), 16);
+  const g = parseInt(m.slice(2, 4), 16);
+  const b = parseInt(m.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.6 ? '#1C1E1A' : '#fff';
+}
 
 /* Progress colours used on dashboards, reports, charts, and badges. */
 export const PROGRESS_HEX: Record<string, string> = {
@@ -186,6 +207,164 @@ export function KpiCard({ label, value, sub, tone = 'slate', icon }: { label: st
         <div className="text-xs font-medium uppercase tracking-wider text-graphite-500">{label}</div>
         <div className="text-2xl font-bold text-graphite-900 mt-1">{value}</div>
         {sub && <div className="text-xs text-graphite-400 mt-0.5">{sub}</div>}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Mobile-safe dialog. One implementation for every popup in the app.   */
+/* ------------------------------------------------------------------ */
+
+const MODAL_WIDTHS: Record<string, string> = {
+  sm: 'max-w-sm', md: 'max-w-md', lg: 'max-w-lg', xl: 'max-w-4xl', full: 'max-w-[calc(100vw-1.5rem)]',
+};
+
+export function Modal({
+  open,
+  onClose,
+  title,
+  header,
+  children,
+  footer,
+  size = 'md',
+  busy = false,
+  closeOnBackdrop = true,
+  hideClose = false,
+  bodyClassName = '',
+}: {
+  open: boolean;
+  onClose: () => void;
+  title?: React.ReactNode;
+  /** Replaces the default title bar entirely (for dialogs with custom controls). */
+  header?: React.ReactNode;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  busy?: boolean;
+  closeOnBackdrop?: boolean;
+  hideClose?: boolean;
+  bodyClassName?: string;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const restoreRef = useRef<HTMLElement | null>(null);
+  // Callers pass inline arrows; keep them in refs so typing in a form field
+  // does not re-run this effect (which would steal focus back to the panel).
+  const onCloseRef = useRef(onClose);
+  const busyRef = useRef(busy);
+  useEffect(() => { onCloseRef.current = onClose; busyRef.current = busy; }, [onClose, busy]);
+
+  useEffect(() => {
+    if (!open) return;
+    restoreRef.current = document.activeElement as HTMLElement | null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busyRef.current) {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const focusables = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    const raf = requestAnimationFrame(() => panelRef.current?.focus());
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKey);
+      restoreRef.current?.focus?.();
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] bg-black/45 flex overflow-y-auto overscroll-contain p-3 sm:p-6 safe-bottom"
+      onMouseDown={(e) => {
+        if (closeOnBackdrop && !busy && e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : 'Dialog'}
+        className={`m-auto w-full ${MODAL_WIDTHS[size] || MODAL_WIDTHS.md} max-h-[calc(100vh-1.5rem)] supports-[height:100dvh]:max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-xl ${header ? 'bg-[#cfcfcf]' : 'bg-white'} shadow-xl outline-none`}
+      >
+        {header || (title && (
+          <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3 border-b border-graphite-200 shrink-0">
+            <div className="min-w-0 break-words font-semibold text-graphite-900">{title}</div>
+            {!hideClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={busy}
+                aria-label="Close dialog"
+                className="tap-target -mr-2 -mt-1 rounded-lg text-graphite-500 hover:bg-graphite-100 disabled:opacity-40"
+              >
+                <span className="text-2xl leading-none" aria-hidden="true">×</span>
+              </button>
+            )}
+          </div>
+        ))}
+        <div className={`flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 ${bodyClassName}`}>
+          {children}
+        </div>
+        {footer && (
+          <div className="shrink-0 sticky bottom-0 bg-white border-t border-graphite-200 px-4 sm:px-5 py-3 flex flex-wrap gap-2 justify-end">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Wide tables: one scroll container, touch hint, consistent edge bleed. */
+/* ------------------------------------------------------------------ */
+
+export function TableScroll({
+  children,
+  minWidthClass = '',
+  hint = true,
+  bleed = true,
+  className = '',
+}: {
+  children: React.ReactNode;
+  /** A literal Tailwind class, e.g. "min-w-[900px]", so the JIT can see it. */
+  minWidthClass?: string;
+  hint?: boolean | string;
+  bleed?: boolean;
+  className?: string;
+}) {
+  // Every table gets real mouse drag-to-scroll, not just a decorative cursor.
+  const drag = useDragScroll<HTMLDivElement>();
+  return (
+    <div className={`min-w-0 ${className}`}>
+      {hint !== false && <div className="table-scroll-hint">{typeof hint === 'string' ? hint : '⇔ Swipe sideways to see all columns'}</div>}
+      <div
+        ref={drag.ref}
+        className={`scroll-thin drag-scroll overflow-x-auto ${bleed ? '-mx-4 px-4 sm:mx-0 sm:px-0' : ''} ${drag.dragging ? 'is-dragging' : ''}`}
+      >
+        <div className={`w-full ${minWidthClass}`}>{children}</div>
       </div>
     </div>
   );

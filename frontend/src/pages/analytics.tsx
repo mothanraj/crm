@@ -4,7 +4,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { api } from '../services/api';
-import { Card, CATEGORY_HEX, EmptyState, PageHeader, moneyCell, moneyHeader, Spinner } from '../components/ui';
+import { Card, CATEGORY_HEX, EmptyState, PageHeader, TableScroll, chartPercent, moneyCell, moneyHeader, Spinner } from '../components/ui';
 
 const METRIC_IDS = new Set(['leads', 'lead_value', 'quotations', 'quotation_value']);
 
@@ -149,9 +149,22 @@ function daysAgoIso(days: number) {
 }
 
 function chip(active: boolean) {
-  return `px-3 py-2 rounded-lg text-sm font-medium transition min-h-[40px] ${
+  return `px-3 py-2 rounded-lg text-sm font-medium transition min-h-[44px] ${
     active ? 'bg-graphite-800 text-white' : 'bg-graphite-100 text-graphite-700 hover:bg-graphite-200'
   }`;
+}
+
+/** True on phones and small tablets, where dense chart labels collide. */
+function useCompact() {
+  const query = '(max-width: 767px)';
+  const [compact, setCompact] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const onChange = () => setCompact(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return compact;
 }
 
 async function downloadBlob(path: string, filename: string, params: Record<string, string>) {
@@ -198,50 +211,61 @@ function GroupedColumnSection({
 }) {
   const fmt = (v: number) => (money ? inr(v) : num(v));
   const multi = groupKeys.length > 0;
-  // Each bar is labeled with its own number (values stay in tooltips too).
-  const num_label = (v: any) => {
-    const n = Number(v);
-    if (!n) return '';
-    return fmt(n);
-  };
-  const pctStyle = { fontSize: 10, fill: '#475569' };
+  const compact = useCompact();
+  // Every bar is labelled with its share of this chart's total; absolute
+  // values remain in the tooltip.
+  const chartTotal = series.reduce((sum, row) => (
+    multi
+      ? sum + groupKeys.reduce((s, key) => s + (Number(row[key]) || 0), 0)
+      : sum + (Number(row.value) || 0)
+  ), 0);
+  const pctLabel = (key: string) => (
+    <LabelList
+      dataKey={key}
+      position="top"
+      formatter={(v: any) => chartPercent(v, chartTotal)}
+      style={{ fontSize: compact ? 9 : 10, fill: '#475569', fontWeight: 700 }}
+    />
+  );
   return (
     <div className="rounded-xl border border-graphite-200 p-3 space-y-2">
-      <p className="text-sm font-semibold text-graphite-900">{title}</p>
-      <p className="text-xs text-graphite-500">Grouped Column Chart</p>
+      <p className="text-sm font-semibold text-graphite-900 break-words">{title}</p>
+      <p className="text-xs text-graphite-500">{compact && multi ? 'Swipe the chart sideways for more groups' : 'Grouped Column Chart'}</p>
       {!series.length ? (
         <EmptyState title="No data" hint="Nothing in this date range." />
       ) : (
-        <div className="h-[260px] sm:h-64">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={series} barCategoryGap="28%" barGap={3}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-              <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={16} />
-              <YAxis tick={{ fontSize: 10 }} allowDecimals={money} width={52} />
-              <Tooltip formatter={(value: any) => [fmt(Number(value)), metricLabel]} />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
-              {multi ? groupKeys.map((key, index) => (
-                <Bar
-                  key={key}
-                  dataKey={key}
-                  name={key}
-                  fill={seriesColor(key, index, groupBy)}
-                  radius={[3, 3, 0, 0]}
-                >
-                  <LabelList dataKey={key} position="top" formatter={num_label} style={pctStyle} />
-                </Bar>
-              )) : (
-                <Bar dataKey="value" name={metricLabel} fill={color || '#1971C2'} radius={[4, 4, 0, 0]}>
-                  <LabelList dataKey="value" position="top" formatter={num_label} style={pctStyle} />
-                  {perPointColors
-                    ? series.map((row: any, index: number) => (
-                      <Cell key={row.key || index} fill={chartSeriesColor(index)} />
-                    ))
-                    : null}
-                </Bar>
-              )}
-            </BarChart>
-          </ResponsiveContainer>
+        <div className={compact && multi ? 'no-scrollbar overflow-x-auto -mx-1 px-1' : ''}>
+          <div className={compact && multi ? 'min-w-[560px] h-[360px]' : 'h-[300px] sm:h-72'}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={series} barCategoryGap="28%" barGap={3} margin={{ top: 22, right: 4, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                <XAxis dataKey="label" tick={{ fontSize: compact ? 11 : 10 }} minTickGap={16} interval="preserveStartEnd" />
+                <YAxis tick={{ fontSize: compact ? 11 : 10 }} allowDecimals={money} width={compact ? 36 : 52} />
+                <Tooltip formatter={(value: any) => [fmt(Number(value)), metricLabel]} />
+                <Legend wrapperStyle={{ fontSize: compact ? 9 : 11 }} iconSize={compact ? 8 : 14} />
+                {multi ? groupKeys.map((key, index) => (
+                  <Bar
+                    key={key}
+                    dataKey={key}
+                    name={key}
+                    fill={seriesColor(key, index, groupBy)}
+                    radius={[3, 3, 0, 0]}
+                  >
+                    {pctLabel(key)}
+                  </Bar>
+                )) : (
+                  <Bar dataKey="value" name={metricLabel} fill={color || '#1971C2'} radius={[4, 4, 0, 0]}>
+                    {pctLabel('value')}
+                    {perPointColors
+                      ? series.map((row: any, index: number) => (
+                        <Cell key={row.key || index} fill={chartSeriesColor(index)} />
+                      ))
+                      : null}
+                  </Bar>
+                )}
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
         </div>
       )}
     </div>
@@ -488,7 +512,7 @@ export function Analytics() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="rounded-xl border border-graphite-200 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-graphite-500 mb-2">Period A</p>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <label className="text-sm">From
                     <input className="input mt-1" type="date" value={aFrom} onChange={(e) => setAFrom(e.target.value)} />
                   </label>
@@ -499,7 +523,7 @@ export function Analytics() {
               </div>
               <div className="rounded-xl border border-graphite-200 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-graphite-500 mb-2">Period B</p>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <label className="text-sm">From
                     <input className="input mt-1" type="date" value={bFrom} onChange={(e) => setBFrom(e.target.value)} />
                   </label>
@@ -603,17 +627,17 @@ export function Analytics() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
                 <div className="rounded-xl border border-graphite-200 px-3 py-3">
                   <div className="text-[11px] uppercase tracking-wide text-graphite-500">Period A</div>
-                  <div className="text-lg font-semibold tabular-nums mt-1">{fmt(data.period_a?.total)}</div>
+                  <div className="text-lg font-semibold tabular-nums mt-1 break-words">{fmt(data.period_a?.total)}</div>
                   <div className="text-xs text-graphite-500 mt-1">{data.period_a?.from} – {data.period_a?.to}</div>
                 </div>
                 <div className="rounded-xl border border-graphite-200 px-3 py-3">
                   <div className="text-[11px] uppercase tracking-wide text-graphite-500">Period B</div>
-                  <div className="text-lg font-semibold tabular-nums mt-1">{fmt(data.period_b?.total)}</div>
+                  <div className="text-lg font-semibold tabular-nums mt-1 break-words">{fmt(data.period_b?.total)}</div>
                   <div className="text-xs text-graphite-500 mt-1">{data.period_b?.from} – {data.period_b?.to}</div>
                 </div>
                 <div className="rounded-xl border border-graphite-200 px-3 py-3">
                   <div className="text-[11px] uppercase tracking-wide text-graphite-500">Change (A vs B)</div>
-                  <div className="text-lg font-semibold tabular-nums mt-1">
+                  <div className="text-lg font-semibold tabular-nums mt-1 break-words">
                     {data.change == null ? '—' : `${data.change > 0 ? '+' : ''}${data.change}%`}
                   </div>
                 </div>
@@ -623,24 +647,24 @@ export function Analytics() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
                   <div className="rounded-xl border border-graphite-200 px-3 py-3">
                     <div className="text-[11px] uppercase tracking-wide text-graphite-500">Period A</div>
-                    <div className="text-lg font-semibold tabular-nums mt-1">{fmt(data.period_a?.total)}</div>
+                    <div className="text-lg font-semibold tabular-nums mt-1 break-words">{fmt(data.period_a?.total)}</div>
                   </div>
                   <div className="rounded-xl border border-graphite-200 px-3 py-3">
                     <div className="text-[11px] uppercase tracking-wide text-graphite-500">Period B</div>
-                    <div className="text-lg font-semibold tabular-nums mt-1">{fmt(data.period_b?.total)}</div>
+                    <div className="text-lg font-semibold tabular-nums mt-1 break-words">{fmt(data.period_b?.total)}</div>
                   </div>
                   <div className="rounded-xl border border-graphite-200 px-3 py-3">
                     <div className="text-[11px] uppercase tracking-wide text-graphite-500">Change (A vs B)</div>
-                    <div className="text-lg font-semibold tabular-nums mt-1">
+                    <div className="text-lg font-semibold tabular-nums mt-1 break-words">
                       {data.change == null ? '—' : `${data.change > 0 ? '+' : ''}${data.change}%`}
                     </div>
                   </div>
                 </div>
-                <div className="drag-scroll overflow-x-auto">
-                  <table className="text-sm min-w-[480px] sm:max-w-3xl w-full text-center">
+                <TableScroll minWidthClass="min-w-[800px]">
+                  <table className="text-sm w-full text-center">
                     <thead>
                       <tr className="text-graphite-500 border-b border-graphite-200">
-                        <th className="py-2 px-3 font-medium text-center">{data.x_title || 'Group'}</th>
+                        <th className="py-2 px-3 font-medium text-center sticky left-0 z-10 bg-white">{data.x_title || 'Group'}</th>
                         <th className={`py-2 px-3 font-medium ${moneyCellCls}`}>{moneyHead('Period A')}</th>
                         <th className={`py-2 px-3 font-medium ${moneyCellCls}`}>{moneyHead('Period B')}</th>
                       </tr>
@@ -652,7 +676,7 @@ export function Analytics() {
                         const bVal = (data.period_b?.series || []).find((r: any) => r.key === key)?.value ?? 0;
                         return (
                           <tr key={key} className="border-b border-graphite-100">
-                            <td className="py-2 px-3 text-center">
+                            <td className="py-2 px-3 text-center sticky left-0 z-10 bg-white">
                               <span className="inline-flex items-center gap-2">
                                 <span className="inline-block w-3 h-3 rounded-sm shrink-0" style={{ backgroundColor: color }} />
                                 {key}
@@ -665,14 +689,14 @@ export function Analytics() {
                       })}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
               </div>
             ) : (
-              <div className="drag-scroll overflow-x-auto">
-                <table className="text-sm min-w-[480px] sm:max-w-3xl w-full text-center">
+              <TableScroll minWidthClass="min-w-[800px]">
+                <table className="text-sm w-full text-center">
                   <thead>
                     <tr className="text-graphite-500 border-b border-graphite-200">
-                      <th className="py-2 px-3 font-medium text-center">{data.x_title || 'Label'}</th>
+                      <th className="py-2 px-3 font-medium text-center sticky left-0 z-10 bg-white">{data.x_title || 'Label'}</th>
                       {multiGroup ? groupKeys.map((key, index) => (
                         <th key={key} className={`py-2 px-2 font-medium whitespace-nowrap ${moneyCellCls}`}>
                           <span className={`inline-flex items-center gap-1.5 ${money ? 'justify-end' : 'justify-center'}`}>
@@ -687,7 +711,7 @@ export function Analytics() {
                   <tbody>
                     {(data.rows || series).map((row: any) => (
                       <tr key={row.key} className="border-b border-graphite-100">
-                        <td className="py-2 px-3 text-center text-graphite-800">{row.label}</td>
+                        <td className="py-2 px-3 text-center text-graphite-800 sticky left-0 z-10 bg-white break-words">{row.label}</td>
                         {multiGroup ? groupKeys.map((key) => (
                           <td key={key} className={`py-2 px-2 tabular-nums font-medium ${moneyCellCls}`}>{fmtCell(row[key] ?? 0)}</td>
                         )) : null}
@@ -695,7 +719,7 @@ export function Analytics() {
                       </tr>
                     ))}
                     <tr>
-                      <td className="py-2 px-3 font-semibold text-center">Total</td>
+                      <td className="py-2 px-3 font-semibold text-center sticky left-0 z-10 bg-white">Total</td>
                       {multiGroup ? groupKeys.map((key) => {
                         const colTotal = (data.rows || series).reduce((sum: number, row: any) => sum + Number(row[key] || 0), 0);
                         return <td key={key} className={`py-2 px-2 tabular-nums font-semibold ${moneyCellCls}`}>{fmtCell(colTotal)}</td>;
@@ -704,7 +728,7 @@ export function Analytics() {
                     </tr>
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </Card>
         </>

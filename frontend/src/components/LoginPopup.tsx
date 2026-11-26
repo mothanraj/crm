@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../services/api';
-import { fmtDMY } from './ui';
+import { fmtDMY, Modal } from './ui';
 
 const POP_FLAG = 'crm:login-popup';
 const ROW_CAP = 8;
@@ -85,26 +85,27 @@ export function EmployeeLoginPopup() {
     return () => window.removeEventListener('keydown', onKey);
   }, [open ]);
 
-  if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-3 sm:p-6 pb-[env(safe-area-inset-bottom)]" onClick={() => setOpen(false)}>
-      <div
-        role="dialog" aria-modal="true" aria-labelledby="login-popup-title"
-        className="card w-full max-w-lg max-h-[90dvh] overflow-y-auto p-4 sm:p-6"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 id="login-popup-title" className="text-lg sm:text-xl font-bold text-graphite-900 break-words">
-              {greeting()}, {userName}
-            </h2>
-            <p className="text-sm text-graphite-500 mt-0.5">
-              {new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })} · here's what needs you today
-            </p>
+    <Modal
+      open={open}
+      onClose={() => setOpen(false)}
+      size="lg"
+      title={
+        <div className="min-w-0">
+          <div className="text-lg sm:text-xl font-bold text-graphite-900 break-words">{greeting()}, {userName}</div>
+          <div className="text-sm font-normal text-graphite-500 mt-0.5">
+            {new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })} · here's what needs you today
           </div>
-          <button type="button" aria-label="Close notifications" onClick={() => setOpen(false)} className="btn-secondary !px-3 min-h-[44px] shrink-0">✕</button>
         </div>
-        <div className="mt-4 space-y-4">
+      }
+      footer={
+        <div className="flex flex-col sm:flex-row gap-2 w-full">
+          <Link to="/leads" onClick={() => setOpen(false)} className="btn-primary flex-1 text-center">View all my leads →</Link>
+          <button type="button" onClick={() => setOpen(false)} className="btn-secondary flex-1">Got it</button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
           {SECTIONS.map((s) => {
             const rows = groups[s.key] || [];
             if (!rows.length) return null;
@@ -145,12 +146,7 @@ export function EmployeeLoginPopup() {
               </section>
             );
           })}
-        </div>
-        <div className="mt-5 flex flex-col sm:flex-row gap-2">
-          <Link to="/leads" onClick={() => setOpen(false)} className="btn-primary flex-1 text-center min-h-[44px] flex items-center justify-center">View all my leads →</Link>
-          <button type="button" onClick={() => setOpen(false)} className="btn-secondary flex-1 min-h-[44px]">Got it</button>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

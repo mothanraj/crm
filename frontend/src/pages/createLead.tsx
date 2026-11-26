@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
-import { PageHeader } from '../components/ui';
+import { Modal, PageHeader } from '../components/ui';
 
 const PRODUCTS = [
   'Two Post Stack Parking',
@@ -388,27 +388,24 @@ export function CreateLead() {
         </div>
       </form>
 
-      {popup && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => setPopup(null)}>
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-5" onClick={(e) => e.stopPropagation()}>
-            <h3 className={`text-lg font-semibold ${popup.ok ? 'text-emerald-800' : 'text-red-700'}`}>{popup.title}</h3>
-            <ul className="mt-3 space-y-2 list-none">
-              {popup.points.map((point, i) => (
-                <li
-                  key={`${i}-${point}`}
-                  className={`flex gap-2 text-sm font-medium ${popup.ok ? 'text-emerald-800' : 'text-red-600'}`}
-                >
-                  <span className="shrink-0">{i + 1}.</span>
-                  <span>{point}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="flex justify-end mt-5">
-              <button type="button" className="btn-primary" onClick={() => setPopup(null)}>OK</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <Modal
+        open={!!popup}
+        onClose={() => setPopup(null)}
+        title={<span className={popup?.ok ? 'text-emerald-800' : 'text-red-700'}>{popup?.title}</span>}
+        footer={<button type="button" className="btn-primary" onClick={() => setPopup(null)}>OK</button>}
+      >
+        <ul className="space-y-2 list-none">
+          {(popup?.points || []).map((point, i) => (
+            <li
+              key={`${i}-${point}`}
+              className={`flex gap-2 text-sm font-medium break-words ${popup?.ok ? 'text-emerald-800' : 'text-red-600'}`}
+            >
+              <span className="shrink-0">{i + 1}.</span>
+              <span className="min-w-0">{point}</span>
+            </li>
+          ))}
+        </ul>
+      </Modal>
     </div>
   );
 }

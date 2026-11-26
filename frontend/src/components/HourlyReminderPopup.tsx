@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../services/api';
-import { fmtDMY } from './ui';
+import { fmtDMY, Modal, TableScroll } from './ui';
 
 const SNOOZE_KEY = 'crm:reminder-snooze-until';
 const HOUR_MS = 60 * 60 * 1000;
@@ -87,30 +87,31 @@ export function HourlyReminderPopup() {
     return () => window.removeEventListener('keydown', onKey);
   }, [open ]);
 
-  if (!open) return null;
   const snooze = () => {
     try { localStorage.setItem(SNOOZE_KEY, String(Date.now() + HOUR_MS)); } catch { /* private mode */ }
     setOpen(false);
   };
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-3 sm:p-6 pb-[env(safe-area-inset-bottom)]" onClick={() => setOpen(false)}>
-      <div
-        role="dialog" aria-modal="true" aria-labelledby="hourly-reminder-title"
-        className="card w-full max-w-lg max-h-[90dvh] overflow-y-auto p-4 sm:p-6"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 id="hourly-reminder-title" className="text-lg sm:text-xl font-bold text-graphite-900">
-              ⏰ Reminders due {total > 0 && <span className="ml-1 inline-flex items-center justify-center min-w-[1.75rem] h-7 px-2 rounded-full text-sm font-bold tabular-nums bg-[#E8890C] text-white">{total}</span>}
-            </h2>
-            <p className="text-sm text-graphite-500 mt-0.5">
-              Today's follow-ups — repeats every hour until Work Progress is saved
-            </p>
+    <Modal
+      open={open}
+      onClose={() => setOpen(false)}
+      size="lg"
+      title={
+        <div className="min-w-0">
+          <div className="text-lg sm:text-xl font-bold text-graphite-900">
+            ⏰ Reminders due {total > 0 && <span className="ml-1 inline-flex items-center justify-center min-w-[1.75rem] h-7 px-2 rounded-full text-sm font-bold tabular-nums bg-[#E8890C] text-white">{total}</span>}
           </div>
-          <button type="button" aria-label="Close reminders" onClick={() => setOpen(false)} className="btn-secondary !px-3 min-h-[44px] shrink-0">✕</button>
+          <div className="text-sm font-normal text-graphite-500 mt-0.5">Today's follow-ups — repeats every hour until Work Progress is saved</div>
         </div>
-        <div className="mt-3 overflow-x-auto">
+      }
+      footer={
+        <div className="flex flex-col sm:flex-row gap-2 w-full">
+          <Link to="/leads" onClick={() => setOpen(false)} className="btn-primary flex-1 text-center">Open my leads →</Link>
+          <button type="button" onClick={snooze} className="btn-secondary flex-1">Snooze 1 hour</button>
+        </div>
+      }
+    >
+      <TableScroll minWidthClass="min-w-[420px]" bleed={false}>
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-graphite-500">
@@ -140,12 +141,7 @@ export function HourlyReminderPopup() {
               +{total - ROW_CAP} more → View all my leads
             </Link>
           )}
-        </div>
-        <div className="mt-5 flex flex-col sm:flex-row gap-2">
-          <Link to="/leads" onClick={() => setOpen(false)} className="btn-primary flex-1 text-center min-h-[44px] flex items-center justify-center">Open my leads →</Link>
-          <button type="button" onClick={snooze} className="btn-secondary flex-1 min-h-[44px]">Snooze 1 hour</button>
-        </div>
-      </div>
-    </div>
+      </TableScroll>
+    </Modal>
   );
 }

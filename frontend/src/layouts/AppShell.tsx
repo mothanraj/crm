@@ -63,9 +63,9 @@ export function AppShell() {
     navigate('/login', { replace: true });
   };
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="flex h-screen overflow-hidden supports-[height:100dvh]:h-[100dvh]">
       {/* sidebar stays put while the centre page scrolls */}
-      <aside className="w-60 shrink-0 hidden md:flex flex-col h-screen overflow-y-auto text-white bg-gradient-to-b from-graphite-500 via-graphite-700 to-graphite-800">
+      <aside className="scroll-thin w-60 shrink-0 hidden md:flex flex-col h-screen overflow-y-auto text-white bg-gradient-to-b from-graphite-500 via-graphite-700 to-graphite-800">
         <div className="px-5 py-5 flex items-center justify-center">
           <img src="/estar-logo.png" alt="E-Star" className="h-16 w-auto max-w-[220px] rounded-lg object-contain bg-white p-1.5 shadow-sm" />
         </div>
@@ -99,22 +99,21 @@ export function AppShell() {
       {/* main */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
         {/* mobile nav */}
-        <div className="md:hidden bg-graphite-700 text-white px-4 py-3 flex gap-4 overflow-x-auto text-sm sticky top-0 z-20 items-center">
+        <div className="md:hidden bg-graphite-700 text-white px-4 pt-3 flex gap-4 overflow-x-auto no-scrollbar overscroll-x-contain text-sm sticky top-0 z-20 items-center safe-bottom">
           <img src="/estar-logo.png" alt="E-Star" className="h-11 w-auto max-w-[150px] rounded object-contain bg-white p-1 shrink-0" />
           {NAV.filter((n) => n.roles.includes(role)).map((n) => (
             <NavLink
               key={n.to}
               to={n.to}
-              aria-current={undefined}
-              className={({ isActive }) => `whitespace-nowrap ${isActive ? 'text-brand-400 font-semibold' : ''}`}
+              className={({ isActive }) => `tap-target whitespace-nowrap ${isActive ? 'text-brand-400 font-semibold' : ''}`}
             >
               {n.label}
             </NavLink>
           ))}
-          <button onClick={logout} className="whitespace-nowrap text-graphite-200 underline underline-offset-2">Sign out</button>
+          <button onClick={logout} className="tap-target whitespace-nowrap text-graphite-200 underline underline-offset-2">Sign out</button>
         </div>
         {/* topbar */}
-        <header className="bg-white border-b border-graphite-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-2 shrink-0 z-10">
+        <header className="relative bg-white border-b border-graphite-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-2 shrink-0 z-10">
           <div className="flex items-center gap-3 min-w-0">
             <img src="/estar-logo.png" alt="E-Star" className="hidden md:block h-12 w-auto max-w-[170px] rounded object-contain" />
             <div className="text-xs sm:text-sm text-graphite-500 truncate">
@@ -123,13 +122,13 @@ export function AppShell() {
           </div>
           <div className="flex items-center gap-3 sm:gap-4 shrink-0">
             {role === 'EMPLOYEE' && <span className="text-sm font-semibold text-graphite-700 truncate max-w-[140px] sm:max-w-none">{userName}</span>}
-            <Link to="/notifications" className="relative text-xl" title="Notifications">
+            <Link to="/notifications" className="tap-target relative text-xl" title="Notifications" aria-label="Notifications">
               🔔
               {unread > 0 && <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-[#E03131] rounded-full" title={`${unread} unread`} />}
             </Link>
           </div>
         </header>
-        <main className="flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-6">
+        <main className="flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden scroll-thin p-3 sm:p-4 md:p-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-[max(1rem,env(safe-area-inset-bottom))] md:pb-6">
           <div className="max-w-[1400px] w-full mx-auto min-w-0">
             <Outlet />
           </div>

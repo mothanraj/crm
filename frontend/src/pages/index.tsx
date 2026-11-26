@@ -2,11 +2,22 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid,
-  ResponsiveContainer, Legend,
+  ResponsiveContainer, Legend, LabelList,
 } from 'recharts';
 import { api } from '../services/api';
-import { useDragScroll } from '../hooks/useDragScroll';
-import { Card, EmptyState, PageHeader, PROGRESS_HEX, PROGRESS_TILE_BG, PROGRESS_TILE_TEXT, CATEGORY_TILE_BG, CATEGORY_TILE_TEXT, categoryTileBg, categoryTileText, fmtDMY, moneyCell, moneyHeader, SlaBadge, Spinner, StatusBadge } from '../components/ui';
+import { Card, EmptyState, Modal, PageHeader, TableScroll, PROGRESS_HEX, PROGRESS_TILE_BG, PROGRESS_TILE_TEXT, CATEGORY_TILE_BG, CATEGORY_TILE_TEXT, categoryTileBg, categoryTileText, chartPercent, contrastText, fmtDMY, moneyCell, moneyHeader, SlaBadge, Spinner, StatusBadge } from '../components/ui';
+
+/** Shared bar label: percentage of the chart's total, drawn above the bar. */
+function pctLabel(dataKey: string, total: number, fontSize = 11) {
+  return (
+    <LabelList
+      dataKey={dataKey}
+      position="top"
+      formatter={(v: any) => chartPercent(v, total)}
+      style={{ fontSize, fill: '#3F443B', fontWeight: 700 }}
+    />
+  );
+}
 
 export { Analytics } from './analytics';
 export { CreateLead } from './createLead';
@@ -50,44 +61,81 @@ async function fetchAllLeads(params: Record<string, any> = {}, cap = 500) {
 function DashboardPie({ rows }: { rows: { name: string; value: number }[] }) {
   if (!rows.length) return <EmptyState title="No data" />;
   const RADIAN = Math.PI / 180;
+  const total = rows.reduce((sum, r) => sum + (Number(r.value) || 0), 0);
   return (
     <div className="absolute inset-0 flex flex-col">
       <div className="w-full flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
-          <PieChart margin={{ top: 4, right: 4, bottom: 4, left: 4 }}>
+          <PieChart margin={{ top: 8, right: 8, bottom: 8, left: 8 }}>
             <Pie
               data={rows}
               dataKey="value"
               nameKey="name"
               cx="50%"
               cy="50%"
-              innerRadius="44%"
-              outerRadius="80%"
+              innerRadius="34%"
+              outerRadius="60%"
               paddingAngle={1.5}
               labelLine={false}
-              label={({ cx, cy, midAngle, innerRadius, outerRadius, percent }) => {
-                if ((percent ?? 0) < 0.08) return null;
-                const radius = Number(innerRadius) + (Number(outerRadius) - Number(innerRadius)) * 0.52;
-                const x = Number(cx) + radius * Math.cos(-Number(midAngle) * RADIAN);
-                const y = Number(cy) + radius * Math.sin(-Number(midAngle) * RADIAN);
+              label={(props: any) => {
+                const { cx, cy, midAngle, innerRadius, outerRadius, percent, fill, index } = props;
+                const pct = chartPercent((percent ?? 0) * 100, 100);
+                if (pct === '0%') return null;
+                const angle = -Number(midAngle) * RADIAN;
+                const small = (percent ?? 0) < 0.08;
+                // Stagger adjacent tiny slices across three rings so their
+                // outside labels don't sit on top of one another.
+                const ring = small ? (Number(index) || 0) % 3 : 0;
+                const radius = small
+                  ? Number(outerRadius) + 12 + ring * 14
+                  : Number(innerRadius) + (Number(outerRadius) - Number(innerRadius)) * 0.52;
+                const nudge = small ? (ring % 2 === 0 ? -9 : 9) : 0;
+                const x = Number(cx) + radius * Math.cos(angle);
+                const y = Number(cy) + radius * Math.sin(angle) + nudge;
+                const textFill = small ? '#3F443B' : contrastText(String(fill || ''));
+                if (!small) {
+                  return (
+                    <text x={x} y={y} fill={textFill} textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700}>
+                      {pct}
+                    </text>
+                  );
+                }
+                // Tiny slices: draw the label outside with a short leader line.
+                const outer = Number(outerRadius);
+                const x1 = Number(cx) + outer * Math.cos(angle);
+                const y1 = Number(cy) + outer * Math.sin(angle);
+                const x2 = Number(cx) + (radius - 4) * Math.cos(angle);
+                const y2 = Number(cy) + (radius - 4) * Math.sin(angle) + nudge;
+                const right = Math.cos(angle) >= 0;
                 return (
-                  <text x={x} y={y} fill="#fff" textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700}>
-                    {`${((percent ?? 0) * 100).toFixed(0)}%`}
-                  </text>
+                  <g>
+                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#9AA096" strokeWidth={1} />
+                    <text
+                      x={x2 + (right ? 3 : -3)}
+                      y={y2}
+                      fill={textFill}
+                      textAnchor={right ? 'start' : 'end'}
+                      dominantBaseline="central"
+                      fontSize={10}
+                      fontWeight={700}
+                    >
+                      {pct}
+                    </text>
+                  </g>
                 );
               }}
             >
               {rows.map((e, i) => <Cell key={e.name} fill={COLORS[i % COLORS.length]} stroke="#fff" strokeWidth={1} />)}
             </Pie>
-            <Tooltip formatter={(value: any, name: any) => [Number(value).toLocaleString('en-IN'), name]} />
+            <Tooltip formatter={(value: any, name: any) => [`${Number(value).toLocaleString('en-IN')} · ${chartPercent(value, total)}`, name]} />
           </PieChart>
         </ResponsiveContainer>
       </div>
       <ul className="mt-3 flex flex-wrap justify-center content-start gap-x-3 gap-y-1.5 px-1 shrink-0">
         {rows.map((e, i) => (
-          <li key={e.name} className="inline-flex items-center gap-1.5 text-[11px] text-graphite-700 max-w-full">
+          <li key={e.name} title={e.name} className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-graphite-700">
             <span className="inline-block w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: COLORS[i % COLORS.length] }} />
-            <span className="leading-tight truncate">{e.name}</span>
+            <span className="leading-tight break-words min-w-0">{e.name}</span>
           </li>
         ))}
       </ul>
@@ -98,8 +146,8 @@ function DashboardPie({ rows }: { rows: { name: string; value: number }[] }) {
 function FunnelHead({ full, short }: { full: string; short: string }) {
   return (
     <>
-      <span className="xl:hidden">{full}</span>
-      <span className="hidden xl:inline">{short}</span>
+      <span className="hidden xl:inline">{full}</span>
+      <span className="xl:hidden">{short}</span>
     </>
   );
 }
@@ -122,8 +170,8 @@ function DashboardFunnelTable({
   const firstHead = 'th !px-2 !py-2 !text-[10px] sm:!text-[11px] !normal-case !tracking-normal !text-white text-left leading-snug font-semibold whitespace-nowrap sm:whitespace-normal break-words';
   return (
     <div className="rounded-lg border border-graphite-100 overflow-hidden">
-      <div className="drag-scroll overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
-        <table className="w-full min-w-[640px] sm:min-w-0 text-center border-collapse">
+      <TableScroll minWidthClass="min-w-[640px]">
+        <table className="w-full text-center border-collapse">
           <thead>
             <tr className="bg-[#0e7490] text-white">
               <th className={`${firstHead} sticky left-0 bg-[#0e7490] z-10`}>{labelHeader}</th>
@@ -166,7 +214,7 @@ function DashboardFunnelTable({
             )}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       {rows.length === 0 && <EmptyState title={emptyTitle} hint="Import leads to populate the funnel." />}
     </div>
   );
@@ -392,7 +440,7 @@ export function Login() {
     } finally { setBusy(false); }
   };
   return (
-    <div className="min-h-screen grid md:grid-cols-2">
+    <div className="min-h-screen grid grid-cols-1 md:grid-cols-2">
       <div className="hidden md:flex flex-col justify-between text-white p-12 relative overflow-hidden bg-gradient-to-br from-graphite-700 via-graphite-800 to-graphite-950">
         <div className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-brand-400/20 blur-3xl pointer-events-none" />
         <div className="flex items-center relative">
@@ -412,8 +460,8 @@ export function Login() {
         </div>
         <div className="text-xs text-graphite-300 relative">Lead Management CRM · v0.1</div>
       </div>
-      <div className="flex items-center justify-center p-8 bg-graphite-100">
-        <form onSubmit={submit} className="card p-8 w-full max-w-sm space-y-4">
+      <div className="flex items-center justify-center p-4 sm:p-8 bg-graphite-100 min-w-0">
+        <form onSubmit={submit} className="card p-5 sm:p-8 w-full min-w-0 max-w-sm space-y-4">
           <div className="flex items-center justify-center md:hidden">
             <img src="/estar-logo.png" alt="E-Star" className="h-16 w-auto max-w-[220px] rounded-xl object-contain" />
           </div>
@@ -666,8 +714,8 @@ export function Dashboard() {
       />
       <Card title="Customer quotation values" className="min-w-0">
         {(d?.quoted_customers || []).length === 0 ? <EmptyState title="No quotation values recorded" /> : (
-          <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0 overflow-y-auto max-h-96">
-            <table className="w-full min-w-[560px] text-xs sm:text-sm">
+          <TableScroll minWidthClass="min-w-[560px]" className="max-h-96 overflow-y-auto">
+            <table className="w-full text-xs sm:text-sm">
               <thead><tr><th className="th whitespace-nowrap">Enquiry Number</th><th className="th">Customer name</th><th className="th">Employee</th><th className="th text-right whitespace-nowrap">{moneyHeader('Quotation value')}</th></tr></thead>
               <tbody>{d.quoted_customers.map((lead: any) => <tr key={lead.lead_id}>
                 <td className="td whitespace-nowrap"><Link className="text-brand-700 hover:underline" to={`/leads/${lead.lead_id}`}>{lead.enquiry_number}</Link></td>
@@ -675,7 +723,7 @@ export function Dashboard() {
                 <td className="td text-right whitespace-nowrap tabular-nums">{moneyCell(lead.quotation_value)}</td>
               </tr>)}</tbody>
             </table>
-          </div>
+          </TableScroll>
         )}
       </Card>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 md:gap-3">
@@ -696,12 +744,14 @@ export function Dashboard() {
         ) : (
           <div className="h-[280px] sm:h-80">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={leadValueByProduct} margin={{ top: 8, right: 12, left: 8, bottom: 64 }}>
+              <BarChart data={leadValueByProduct} margin={{ top: 20, right: 12, left: 8, bottom: 64 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="product" interval={0} angle={-28} textAnchor="end" height={70} tick={{ fontSize: 10 }} />
+                <XAxis dataKey="product" interval="preserveStartEnd" angle={-28} textAnchor="end" height={70} tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `₹${Number(v).toLocaleString('en-IN', { notation: 'compact' })}`} width={52} />
                 <Tooltip formatter={(v: any) => inr(v)} />
-                <Bar dataKey="lead_value" name="Lead Value" fill="#3F6212" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="lead_value" name="Lead Value" fill="#3F6212" radius={[4, 4, 0, 0]}>
+                  {pctLabel('lead_value', leadValueByProduct.reduce((s: number, r: any) => s + (Number(r.lead_value) || 0), 0))}
+                </Bar>
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -749,14 +799,14 @@ function TodoRow({ lead: l, state, leaving, statusLabel, now }: {
         </div>
         <div className="text-sm text-graphite-600 mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5">
           <span>📞 {l.contact_number ? <a className="text-brand-700 hover:underline" href={`tel:${String(l.contact_number).replace(/\s/g, '')}`}>{l.contact_number}</a> : '—'}</span>
-          <span>✉️ {l.email ? <a className="text-brand-700 hover:underline" href={`mailto:${l.email}`}>{l.email}</a> : <span className="text-graphite-400">No email</span>}</span>
+          <span className="min-w-0 break-all [overflow-wrap:anywhere]">✉️ {l.email ? <a className="text-brand-700 hover:underline" href={`mailto:${l.email}`}>{l.email}</a> : <span className="text-graphite-400">No email</span>}</span>
           <span>🚗 {(l.quantity_raw || l.cars) ? `${l.quantity_raw || l.cars} cars` : '—'}</span>
           {l.company_name && <span>🏢 {l.company_name}</span>}
           {l.city && <span>📍 {l.city}</span>}
           {l.sla_deadline && !done && <span>⏱ Contact by {fmtDT(l.sla_deadline)}</span>}
         </div>
       </div>
-      <div className="shrink-0 flex flex-col items-end gap-1">
+      <div className="flex flex-col items-start sm:items-end gap-1 min-w-0">
         <StatusBadge value={statusLabel} />
         <SlaBadge value={l.sla_state} />
       </div>
@@ -977,8 +1027,8 @@ export function EmployeeDashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <Card title="Needs attention — overdue" action={<Link to="/leads" className="text-xs text-brand-700 font-semibold hover:underline">All my leads →</Link>}>
           {overduePending.length === 0 ? <EmptyState title="Nothing overdue" hint="All caught up." /> : (
-            <div className="drag-scroll overflow-x-auto -mx-5 px-5">
-              <table className="w-full min-w-[560px] text-sm">
+            <TableScroll minWidthClass="min-w-[560px]">
+              <table className="w-full text-sm">
                 <thead className="bg-graphite-50"><tr>
                   <th className="th">Enquiry</th><th className="th">Customer</th><th className="th">Contact / Email</th><th className="th text-center">Cars</th><th className="th">Due</th>
                 </tr></thead>
@@ -997,13 +1047,13 @@ export function EmployeeDashboard() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableScroll>
           )}
         </Card>
         <Card title="My recent leads" action={<Link to="/leads" className="text-xs text-brand-700 font-semibold hover:underline">All my leads →</Link>}>
           {recent.length === 0 ? <EmptyState title="No leads assigned yet" hint="New Excel imports will appear here once assigned to you." /> : (
-            <div className="drag-scroll overflow-x-auto -mx-5 px-5">
-              <table className="w-full min-w-[640px] text-sm">
+            <TableScroll minWidthClass="min-w-[640px]">
+              <table className="w-full text-sm">
                 <thead className="bg-graphite-50"><tr>
                   <th className="th">Enquiry</th><th className="th">Customer</th><th className="th">Contact / Email</th><th className="th text-center">Cars</th><th className="th">Status</th><th className="th">Overdue</th>
                 </tr></thead>
@@ -1023,7 +1073,7 @@ export function EmployeeDashboard() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableScroll>
           )}
         </Card>
       </div>
@@ -1033,7 +1083,7 @@ export function EmployeeDashboard() {
             {notes.map((n: any) => (
               <div key={n.id} className="flex gap-3 items-start bg-graphite-50 rounded-lg px-3 py-2">
                 <div className="w-8 h-8 rounded-lg bg-red-100 text-red-600 flex items-center justify-center shrink-0">⚠</div>
-                <div><div className="font-semibold text-sm">{n.title}</div><div className="text-sm text-graphite-600">{n.body}</div></div>
+                <div className="min-w-0 break-words"><div className="font-semibold text-sm break-words">{n.title}</div><div className="text-sm text-graphite-600 break-words">{n.body}</div></div>
               </div>
             ))}
           </div>
@@ -1053,6 +1103,43 @@ function reportYears() {
   const years: number[] = [];
   for (let year = end; year >= 1990; year -= 1) years.push(year);
   return years;
+}
+
+/** iOS Safari has no <input type="month">; two selects work everywhere. Value is YYYY-MM. */
+function MonthPicker({ value, onChange, max = '' }: { value: string; onChange: (v: string) => void; max?: string }) {
+  const years = reportYears();
+  const currentYear = new Date().getFullYear();
+  const selectedYear = value.slice(0, 4) || String(currentYear);
+  const selectedMonth = value.slice(5, 7) || String(new Date().getMonth() + 1).padStart(2, '0');
+  const maxYear = max ? Number(max.slice(0, 4)) : currentYear + 5;
+  return (
+    <div className="grid grid-cols-2 gap-2 w-full">
+      <select
+        className="input mt-1"
+        aria-label="Year"
+        value={selectedYear}
+        onChange={(e) => {
+          const year = e.target.value;
+          const month = year === max.slice(0, 4) && Number(selectedMonth) > Number(max.slice(5, 7))
+            ? (max.slice(5, 7) || '12') : selectedMonth;
+          onChange(`${year}-${month}`);
+        }}
+      >
+        {years.filter((y) => y <= maxYear).map((y) => <option key={y} value={y}>{y}</option>)}
+      </select>
+      <select
+        className="input mt-1"
+        aria-label="Month"
+        value={selectedMonth}
+        onChange={(e) => onChange(`${selectedYear}-${e.target.value}`)}
+      >
+        {REPORT_MONTHS.map((name, i) => {
+          const mm = String(i + 1).padStart(2, '0');
+          return <option key={mm} value={mm}>{name}</option>;
+        })}
+      </select>
+    </div>
+  );
 }
 
 function mondayOnOrBefore(d: Date) {
@@ -1310,12 +1397,12 @@ function PeriodReportPage({
             onPdf={() => { void downloadPdf('month'); }}
             controls={(
               <div className="flex flex-wrap items-end gap-3">
-                <label className="text-sm block w-[140px]">Year
+                <label className="text-sm block w-full sm:w-[140px]">Year
                   <select className="input mt-1" value={monthYear} onChange={(e) => setMonthYear(Number(e.target.value))}>
                     {years.map((year) => <option key={year} value={year}>{year}</option>)}
                   </select>
                 </label>
-                <label className="text-sm block w-[180px]">Month
+                <label className="text-sm block w-full sm:w-[180px]">Month
                   <select className="input mt-1" value={monthIndex} onChange={(e) => setMonthIndex(Number(e.target.value))}>
                     {REPORT_MONTHS.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}
                   </select>
@@ -1332,10 +1419,10 @@ function PeriodReportPage({
             onPdf={() => { void downloadPdf('range'); }}
             controls={(
               <div className="flex flex-wrap items-end gap-3">
-                <label className="text-sm block w-[180px]">From date
+                <label className="text-sm block w-full sm:w-[180px]">From date
                   <input type="date" className="input mt-1" max={reportYmd(today)} value={rangeFrom} onChange={(e) => setRangeFrom(clampYmdToToday(e.target.value))} />
                 </label>
-                <label className="text-sm block w-[180px]">To date
+                <label className="text-sm block w-full sm:w-[180px]">To date
                   <input type="date" className="input mt-1" max={reportYmd(today)} value={rangeTo} onChange={(e) => setRangeTo(clampYmdToToday(e.target.value))} />
                 </label>
               </div>
@@ -1350,7 +1437,7 @@ function PeriodReportPage({
             onPdf={() => { void downloadPdf('week'); }}
             controls={(
               <div className="flex flex-wrap items-end gap-3">
-                <label className="text-sm block w-[140px]">Year
+                <label className="text-sm block w-full sm:w-[140px]">Year
                   <select
                     className="input mt-1"
                     value={weekYear}
@@ -1367,7 +1454,7 @@ function PeriodReportPage({
                     {years.map((year) => <option key={year} value={year}>{year}</option>)}
                   </select>
                 </label>
-                <label className="text-sm block w-[180px]">Week start
+                <label className="text-sm block w-full sm:w-[180px]">Week start
                   <input
                     type="date"
                     className="input mt-1"
@@ -1382,7 +1469,7 @@ function PeriodReportPage({
                     }}
                   />
                 </label>
-                <label className="text-sm block w-[180px]">Week end (auto +6 days)
+                <label className="text-sm block w-full sm:w-[180px]">Week end (auto +6 days)
                   <input
                     type="date"
                     className="input mt-1 bg-graphite-50"
@@ -1390,6 +1477,7 @@ function PeriodReportPage({
                     readOnly
                     title="Automatically set to 7 days from the start date"
                   />
+                  <span className="text-[11px] text-graphite-500 mt-1 block sm:hidden">Auto-set to 7 days from the start.</span>
                 </label>
               </div>
             )}
@@ -1793,62 +1881,50 @@ function QuotationFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-3 sm:p-6" onClick={onClose}>
-      <div
-        className="w-full max-w-4xl max-h-[94vh] flex flex-col rounded-xl overflow-hidden shadow-2xl bg-[#cfcfcf]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#2b579a] text-white shrink-0">
-          <div className="min-w-0">
-            <div className="text-sm font-semibold tracking-wide">
-              Quotation — {editing ? 'Editing' : 'Preview'}
+    <Modal
+      open
+      onClose={onClose}
+      size="xl"
+      busy={busy}
+      closeOnBackdrop={!busy && !dirty}
+      bodyClassName="!px-0 !py-0"
+      header={
+        <>
+          <div className="flex items-start justify-between gap-2 px-3 py-2 bg-[#2b579a] text-white shrink-0">
+            <div className="min-w-0 break-words">
+              <div className="text-sm font-semibold tracking-wide">Quotation — {editing ? 'Editing' : 'Preview'}</div>
+              <div className="text-[11px] text-white/80 break-words">
+                {lead.enquiry_number} · REF {form.quotation_number || '…'} · {form.revision}
+                {dirty ? ' · unsaved changes' : ''}
+              </div>
             </div>
-            <div className="text-[11px] text-white/80 truncate">
-              {lead.enquiry_number} · REF {form.quotation_number || '…'} · {form.revision}
-              {dirty ? ' · unsaved changes' : ''}
+            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+              {!editing ? (
+                <button type="button" className="min-h-[44px] px-3 text-sm bg-amber-400 hover:bg-amber-300 text-[#1e3a5f] font-semibold rounded whitespace-nowrap" disabled={busy} onClick={startEdit}>Edit</button>
+              ) : null}
+              {editing ? (
+                <button type="button" className="min-h-[44px] px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy || !leadDefaults} title="Copy product, cars, rate, customer name, address and city from the lead" onClick={() => void useCurrentLeadDetails()}>Use lead details</button>
+              ) : null}
+              <button type="button" className="min-h-[44px] px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy} onClick={() => void downloadPdf()}>{busy ? 'Working…' : (editing && dirty ? 'Save & PDF' : 'Download PDF')}</button>
+              {editing ? (
+                <button type="button" className="min-h-[44px] px-3 text-sm bg-white text-[#2b579a] font-semibold rounded whitespace-nowrap" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button>
+              ) : null}
+              <button type="button" className="min-h-[44px] px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" onClick={onClose}>Close</button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {!editing ? (
-              <button type="button" className="bg-amber-400 hover:bg-amber-300 text-[#1e3a5f] text-xs font-semibold px-3 py-1.5 rounded" disabled={busy} onClick={startEdit}>
-                Edit
-              </button>
-            ) : null}
-            {editing ? (
-              <button
-                type="button"
-                className="bg-white/15 hover:bg-white/25 text-white text-xs px-3 py-1.5 rounded"
-                disabled={busy || !leadDefaults}
-                title="Copy product, cars, rate, customer name, address and city from the lead"
-                onClick={() => void useCurrentLeadDetails()}
-              >
-                Use lead details
-              </button>
-            ) : null}
-            <button type="button" className="bg-white/15 hover:bg-white/25 text-white text-xs px-3 py-1.5 rounded" disabled={busy} onClick={() => void downloadPdf()}>
-              {busy ? 'Working…' : (editing && dirty ? 'Save & PDF' : 'Download PDF')}
-            </button>
-            {editing ? (
-              <button type="button" className="bg-white text-[#2b579a] text-xs font-semibold px-3 py-1.5 rounded" disabled={busy} onClick={() => void save()}>
-                {busy ? 'Saving…' : 'Save'}
-              </button>
-            ) : null}
-            <button type="button" className="bg-white/15 hover:bg-white/25 text-white text-xs px-3 py-1.5 rounded" onClick={onClose}>Close</button>
+          <div className="px-3 py-2 bg-[#1e4a7a] text-[11px] text-white/90 font-sans shrink-0 break-words">
+            {editing
+              ? 'Edit mode — use "Use lead details" to copy the latest product, cars, rate, name, address and city. First Save and PDF stays R0; edit and save again for R1.'
+              : 'Preview — Download PDF keeps this revision. Click Edit, change, and Save to move R0 to R1.'}
           </div>
-        </div>
-
-        <div className="px-4 py-2 bg-[#1e4a7a] text-[11px] text-white/90 font-sans shrink-0">
-          {editing
-            ? 'Edit mode — use "Use lead details" to copy the latest product, cars, rate, name, address and city. First Save and PDF stays R0; edit and save again for R1.'
-            : 'Preview — Download PDF keeps this revision. Click Edit, change, and Save to move R0 to R1.'}
-        </div>
-
-        <div className="flex-1 overflow-auto px-3 sm:px-8 py-5">
-          {loading ? <div className="flex justify-center py-16"><Spinner /></div> : (
-            <div
-              className="mx-auto bg-white shadow-lg w-full max-w-[210mm] min-w-[280px] min-h-[297mm] px-4 sm:px-[14mm] pt-[10mm] pb-[8mm] text-[15px] text-slate-800 relative"
-              style={{ fontFamily: '"Times New Roman", Times, Georgia, serif' }}
-            >
+        </>
+      }
+    >
+      {loading ? <div className="flex justify-center py-16"><Spinner /></div> : (
+        <div
+          className="quote-sheet mx-auto bg-white shadow-lg w-full min-w-0 max-w-[210mm] min-h-0 sm:min-h-[297mm] px-3 sm:px-[14mm] pt-[10mm] pb-[8mm] text-base sm:text-[15px] text-slate-800 relative"
+          style={{ fontFamily: '"Times New Roman", Times, Georgia, serif' }}
+        >
               {err && <div className="mb-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2 font-sans">{err}</div>}
               {ok && <div className="mb-3 text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-3 py-2 font-sans">{ok}</div>}
 
@@ -1864,21 +1940,21 @@ function QuotationFormModal({
                 </div>
               </div>
 
-              <div className="flex items-baseline justify-between gap-4 mb-6">
-                <div className="flex items-baseline gap-2 min-w-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2 mb-6">
+                <div className="flex items-baseline gap-2 min-w-0 break-words">
                   <span className="font-bold shrink-0">REF:</span>
                   <span className="font-semibold text-[#1e3a5f] tracking-wide">{refShown || '—'}</span>
                   {!savedOnce && refShown ? (
                     <span className="text-xs text-graphite-500 font-sans ml-1">(preview — count after Save)</span>
                   ) : null}
                 </div>
-                <div className="flex items-baseline gap-2 shrink-0 ml-auto">
+                <div className="flex flex-wrap items-baseline gap-2 min-w-0 sm:ml-auto">
                   <span className="font-bold">Date:</span>
                   <QuoteField readOnly={!editing}
                     type="date"
                     value={form.quotation_date}
                     onChange={(e: any) => set({ quotation_date: e.target.value })}
-                    className="!w-auto font-sans text-sm"
+                    className="!w-auto max-w-full font-sans text-base sm:text-sm"
                   />
                   <span className="text-graphite-500 text-sm font-sans">({dateDisp})</span>
                 </div>
@@ -1925,7 +2001,8 @@ function QuotationFormModal({
                 <span>Pricing table {tableIndex + 1}</span>
                 {editing && <button type="button" className="rounded border border-red-300 px-2 py-0.5 text-red-600 hover:bg-red-50" title="Remove this table" aria-label={`Remove pricing table ${tableIndex + 1}`} onClick={() => set({ table_copies: Math.max(1, form.table_copies - 1) })}>×</button>}
               </div>}
-              <table className="w-full border-collapse text-[13px] mb-6" style={{ fontFamily: 'Helvetica, Arial, sans-serif' }}>
+              <div className="no-scrollbar overflow-x-auto -mx-3 px-3">
+              <table className="w-full min-w-[520px] border-collapse text-base sm:text-[13px] mb-6" style={{ fontFamily: 'Helvetica, Arial, sans-serif' }}>
                 <thead>
                   <tr className="bg-[#1e3a5f] text-white">
                     <th className="border border-slate-400 px-2 py-2 w-14">S. No</th>
@@ -1943,7 +2020,7 @@ function QuotationFormModal({
                         multiline
                         value={form.product_description}
                         onChange={(e: any) => set({ product_description: e.target.value })}
-                        className="!border-b-slate-300 min-h-[44px] text-[13px]"
+                        className="!border-b-slate-300 min-h-[44px] text-base sm:text-[13px]"
                       />
                     </td>
                     <td className="border border-slate-400 px-2 py-2 text-center align-middle">
@@ -1998,7 +2075,7 @@ function QuotationFormModal({
                             setDirty(true);
                           }}
                           placeholder="Transport"
-                          className="text-[13px]"
+                          className="text-base sm:text-[13px]"
                         />
                       </td>
                       <td className="border border-slate-400 px-2 py-2 text-center align-middle">
@@ -2076,9 +2153,10 @@ function QuotationFormModal({
                   </tr>
                 </tbody>
               </table>
+              </div>
               </div>)}
 
-              <div className="space-y-5 text-[13.5px] leading-relaxed">
+              <div className="space-y-5 text-base sm:text-[13.5px] leading-relaxed">
                 <div>
                   <div className="font-bold mb-2">General Terms &amp; Conditions:</div>
                   <ol className="list-decimal pl-5 space-y-1">
@@ -2106,7 +2184,7 @@ function QuotationFormModal({
                         multiline
                         value={form.payment_terms}
                         onChange={(e: any) => set({ payment_terms: e.target.value })}
-                        className="min-h-[72px] text-[13.5px] whitespace-pre-wrap"
+                        className="min-h-[72px] text-base sm:text-[13.5px] whitespace-pre-wrap"
                       />
                     </div>
                     <div>
@@ -2115,7 +2193,7 @@ function QuotationFormModal({
                         multiline
                         value={form.delivery_period}
                         onChange={(e: any) => set({ delivery_period: e.target.value })}
-                        className="min-h-[52px] text-[13.5px] whitespace-pre-wrap"
+                        className="min-h-[52px] text-base sm:text-[13.5px] whitespace-pre-wrap"
                       />
                     </div>
                     <div>
@@ -2124,7 +2202,7 @@ function QuotationFormModal({
                         multiline
                         value={form.post_warranty}
                         onChange={(e: any) => set({ post_warranty: e.target.value })}
-                        className="min-h-[52px] text-[13.5px] whitespace-pre-wrap"
+                        className="min-h-[52px] text-base sm:text-[13.5px] whitespace-pre-wrap"
                       />
                     </div>
                     <div className="pt-4">
@@ -2167,9 +2245,7 @@ function QuotationFormModal({
               </p>
             </div>
           )}
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -2203,7 +2279,7 @@ function AutoGrowRemarks({
       rows={3}
       value={value}
       onChange={onChange}
-      className={`input text-sm resize-none overflow-hidden ${className}`}
+      className={`input text-base resize-none overflow-hidden ${className}`}
       style={{ minHeight }}
     />
   );
@@ -2249,7 +2325,6 @@ const STATUS_FILTERS = ['Assigned', 'In Followup', 'Site Visit', 'Quotation sent
 
 export function Leads() {
   const role = localStorage.getItem('role') || '';
-  const tableScroll = useDragScroll<HTMLDivElement>();
   const reviewOptions = REVIEW_OPTIONS; // shared list — also used by the Detailed Lead Report filters
   const [items, setItems] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
@@ -2513,7 +2588,7 @@ export function Leads() {
       setValidationMessage(e?.response?.data?.detail || 'Could not update reminder');
     } finally { setSavingId(null); }
   };
-  const tickBtn = (done: boolean) => `inline-flex items-center justify-center w-7 h-7 rounded-md border text-sm shrink-0 ${done ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700' : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`;
+  const tickBtn = (done: boolean) => `tap-target rounded-md border text-sm shrink-0 ${done ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700' : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`;
   const reminderTickable = (lead: any) => role !== 'EMPLOYEE' && !(role === 'EMPLOYEE' && (isOutreachLocked(lead) || isFrozen(lead)));
   const saveFollowup = async (lead: any, index: number) => {
     const form = followupForms[lead.id]?.[index];
@@ -2543,29 +2618,29 @@ export function Leads() {
     <div className="min-w-0 max-w-full">
       <PageHeader title="Leads" subtitle={`${total} lead${total === 1 ? '' : 's'} found · Create Lead or Excel import · auto-assign round-robin when no employee is selected`} />
       <div className="card p-3 sm:p-4 mb-4 grid grid-cols-1 gap-2 sm:gap-3 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr_1fr]">
-        <input className="input min-w-0 min-h-[44px] text-base sm:text-sm" placeholder="🔍 Search name, phone, enquiry, city…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-        <select className="input min-w-0 min-h-[44px] text-base sm:text-sm" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
+        <input className="input min-w-0 min-h-[44px] text-base" placeholder="🔍 Search name, phone, enquiry, city…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+        <select className="input min-w-0 min-h-[44px] text-base" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
           <option value="">Category</option>
           {reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}
         </select>
-        <select className="input min-w-0 min-h-[44px] text-base sm:text-sm" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+        <select className="input min-w-0 min-h-[44px] text-base" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
           <option value="">Status</option>
           {STATUS_FILTERS.map((name) => masters?.statuses?.find((s: any) => s.name === name)).filter(Boolean).map((s: any) => (
             <option key={s.id} value={s.id}>{s.name}</option>
           ))}
         </select>
-        <select className="input min-w-0 min-h-[44px] text-base sm:text-sm" value={source} onChange={(e) => { setSource(e.target.value); setPage(1); }}>
+        <select className="input min-w-0 min-h-[44px] text-base" value={source} onChange={(e) => { setSource(e.target.value); setPage(1); }}>
           <option value="">Sources</option>
           {masters?.sources?.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
-        <select className="input min-w-0 min-h-[44px] text-base sm:text-sm" value={sla} onChange={(e) => { setSla(e.target.value); setPage(1); }}>
+        <select className="input min-w-0 min-h-[44px] text-base" value={sla} onChange={(e) => { setSla(e.target.value); setPage(1); }}>
           <option value="">Lead status</option>
           <option value="PENDING">Pending</option>
           <option value="COMPLETED">Completed</option>
           <option value="NOT_INTERESTED">Not Interested</option>
         </select>
-        <select className="input min-w-0 min-h-[44px] text-base sm:text-sm" value={starred} onChange={(e) => { setStarred(e.target.value); setPage(1); }}><option value="">All leads</option><option value="1">★ Starred only</option></select>
-        <select className="input min-w-0 min-h-[44px] text-base sm:text-sm" value={sort} onChange={(e) => { setSort(e.target.value); setPage(1); }}>
+        <select className="input min-w-0 min-h-[44px] text-base" value={starred} onChange={(e) => { setStarred(e.target.value); setPage(1); }}><option value="">All leads</option><option value="1">★ Starred only</option></select>
+        <select className="input min-w-0 min-h-[44px] text-base" value={sort} onChange={(e) => { setSort(e.target.value); setPage(1); }}>
           <option value="">Sort: Recent</option>
           <option value="lead_value_desc">Lead High</option>
           <option value="lead_value">Lead Low</option>
@@ -2584,9 +2659,12 @@ export function Leads() {
                   className={`rounded-xl border border-graphite-200 p-3 shadow-sm ${leadRowColour(l, nameOf('statuses', l.status_id))}`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <Link to={`/leads/${l.id}`} className="font-semibold text-brand-700 text-sm">
-                      {l.enquiry_number}
-                    </Link>
+                    <div className="flex items-start gap-1 min-w-0">
+                      <button type="button" className="tap-target shrink-0 text-lg leading-none rounded-md" aria-label={l.is_starred ? 'Unstar lead' : 'Star lead'} title={l.is_starred ? 'Remove star' : 'Mark as important'} onClick={() => void toggleStar(l)}>{l.is_starred ? '★' : '☆'}</button>
+                      <Link to={`/leads/${l.id}`} className="font-semibold text-brand-700 text-sm break-words min-w-0">
+                        {l.enquiry_number}
+                      </Link>
+                    </div>
                     <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                       <StatusBadge value={statusLabel(l)} />
                       <SlaBadge value={l.sla_state} />
@@ -2724,7 +2802,7 @@ export function Leads() {
                         <div className="text-graphite-500 uppercase tracking-wide font-semibold text-[11px]">Cars</div>
                         {canEditProductCars(l) && !frozen ? (
                           <input
-                            className="input text-base sm:text-sm mt-1 min-h-[44px] text-center w-full"
+                            className="input text-base mt-1 min-h-[44px] text-center w-full"
                             type="number"
                             min="2"
                             disabled={savingId === l.id}
@@ -2744,7 +2822,7 @@ export function Leads() {
                         <div className="text-graphite-500 uppercase tracking-wide font-semibold text-[11px]">Product</div>
                       {canEditProductCars(l) && !frozen ? (
                         <select
-                          className="input text-base sm:text-sm mt-1 min-h-[44px] w-full"
+                          className="input text-base mt-1 min-h-[44px] w-full"
                           disabled={savingId === l.id}
                           value={l.product_id || ''}
                           onChange={(e) => saveProductCars(l, e.target.value, l.quantity_raw || '')}
@@ -2759,7 +2837,7 @@ export function Leads() {
                       {!locked && !frozen && l.employee_remarks && (
                         <button
                           type="button"
-                          className="btn-secondary !px-3 !py-1 text-xs min-h-[36px]"
+                          className="btn-secondary !px-3 text-sm"
                           onClick={() => setExpandedRows((current) => ({ ...current, [l.id]: !current[l.id] }))}
                         >
                           {expandedRows[l.id] ? 'Cancel' : 'Edit'}
@@ -2770,7 +2848,7 @@ export function Leads() {
                       <div>
                         <div className="text-graphite-500 uppercase tracking-wide font-semibold text-[11px]">Category</div>
                         {editing ? (
-                          <select className="input text-base sm:text-sm mt-1 min-h-[44px] w-full" disabled={locked} value={draft.review}
+                          <select className="input text-base mt-1 min-h-[44px] w-full" disabled={locked} value={draft.review}
                             onChange={(e) => setDrafts((current) => ({ ...current, [l.id]: { ...draftFor(l), review: e.target.value } }))}>
                             <option value="">Select category…</option>
                             {reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}
@@ -2783,7 +2861,7 @@ export function Leads() {
                           <button type="button" className="btn-secondary !px-3 !py-1 text-base font-bold min-w-[44px] min-h-[44px]" disabled={locked || frozen} onClick={() => ((followupForms[l.id] || []).length ? closeFollowUp(l) : addFollowUp(l))} title={(followupForms[l.id] || []).length ? 'Close unsaved follow-up' : 'Add follow-up'}>{(followupForms[l.id] || []).length ? '×' : '+'}</button>
                         </div>
                         {editing ? (
-                          <select className="input text-base sm:text-sm mt-1 min-h-[44px] w-full" disabled={locked} value={draft.progress}
+                          <select className="input text-base mt-1 min-h-[44px] w-full" disabled={locked} value={draft.progress}
                             onChange={(e) => selectProgress(l, e.target.value)}>
                             <option value="">Select progress…</option>
                             {actionOptions.map((option) => {
@@ -2794,8 +2872,8 @@ export function Leads() {
                         ) : (<div className="text-sm text-graphite-900 mt-1 break-words">{l.work_history?.length ? labeledProgressHistory(l.work_history).map((entry: any, index: number) => <div key={`m-action-${index}`}><b>{index + 1}.</b> {entry.displayAction}</div>) : nameOf('statuses', l.status_id)}</div>)}
                         {!frozen && (followupForms[l.id] || []).map((form, index) => (
                           <div key={`m-follow-${index}`} className="mt-2 space-y-2 rounded-lg border border-graphite-200 p-2">
-                            <select className="input text-base sm:text-sm min-h-[44px] w-full" value={form.review} onChange={(e) => setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, review: e.target.value } : item) }))}><option value="">Select category…</option>{reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select>
-                            <select className="input text-base sm:text-sm min-h-[44px] w-full" value={form.progress} onChange={(e) => { const value = e.target.value; setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, progress: value } : item) })); if (!value) setItems((current) => current.map((item) => item.id === l.id ? { ...item, status_id: statusId('Assigned') } : item)); }}>
+                            <select className="input text-base min-h-[44px] w-full" value={form.review} onChange={(e) => setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, review: e.target.value } : item) }))}><option value="">Select category…</option>{reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select>
+                            <select className="input text-base min-h-[44px] w-full" value={form.progress} onChange={(e) => { const value = e.target.value; setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, progress: value } : item) })); if (!value) setItems((current) => current.map((item) => item.id === l.id ? { ...item, status_id: statusId('Assigned') } : item)); }}>
                               <option value="">Select progress…</option>
                               {actionOptions.map((option) => {
                                 const match = masters?.statuses?.find((s: any) => String(s.name || '').trim().toLowerCase() === option.trim().toLowerCase());
@@ -2811,7 +2889,7 @@ export function Leads() {
                               type="date"
                               aria-label="Reminder date"
                               title={reminderUnlocked(form, l) ? 'Optional reminder date' : 'Fill Category, Work Action and Remarks first'}
-                              className="input text-base sm:text-sm min-h-[44px] w-full"
+                              className="input text-base min-h-[44px] w-full"
                               min={todayISO}
                               disabled={!reminderUnlocked(form, l)}
                               value={form.reminderDate}
@@ -2837,7 +2915,7 @@ export function Leads() {
                                 type="date"
                                 aria-label="Reminder date (optional)"
                                 title={reminderUnlocked(draft, l) ? 'Optional reminder date' : 'Fill Category, Work Action and Remarks first'}
-                                className="input text-base sm:text-sm mt-1 min-h-[44px] w-full min-w-0"
+                                className="input text-base mt-1 min-h-[44px] w-full min-w-0"
                                 min={todayISO}
                                 disabled={locked || !reminderUnlocked(draft, l)}
                                 value={draft.reminderDate}
@@ -2846,7 +2924,7 @@ export function Leads() {
                             </div>
                             <button type="button" className="btn-primary !px-3 !py-2 text-sm mt-2 w-full min-h-[44px]" disabled={savingId === l.id || workFormIncomplete(draft, l)} onClick={() => saveLead(l)}>{savingId === l.id ? 'Saving…' : 'Save'}</button>
                           </>
-                        ) : (<div className="text-sm text-graphite-900 mt-1 break-words whitespace-pre-wrap">{l.work_history?.length ? (<>{l.work_history.map((entry: any, index: number) => <div key={`m-remark-${index}`} className="border-b border-graphite-100 pb-2 mb-2 last:border-b-0 last:mb-0"><div><b>{index + 1}.</b> {String(entry.remarks || '').replace(/\n?\[[^\]]*\]\s*$/u, '').trim() || '—'}</div>{entry.at && <div className="mt-1 inline-flex items-baseline gap-3 text-xs font-semibold text-brand-700 tabular-nums whitespace-nowrap"><span>{fmtDate(entry.at)}</span><span>{fmtTime(entry.at)}</span></div>}{entry.reminder_date ? <span className="mt-0.5 block text-xs text-graphite-500 tabular-nums inline-flex items-center gap-1"><span className={entry.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>Reminder: {fmtDMY(entry.reminder_date)}</span>{entry.id && reminderTickable(l) && (<button type="button" title={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleEntryReminder(l, entry)} className={`${tickBtn(!!entry.reminder_done)} !w-6 !h-6 !text-xs`}>✓</button>)}</span> : null}</div>)}{l.reminder_date && !(l.work_history || []).some((entry: any) => entry.reminder_date && String(entry.reminder_date).slice(0, 10) === String(l.reminder_date || '').slice(0, 10)) && (<div className="mt-1 text-xs text-graphite-500 tabular-nums inline-flex items-center gap-1"><span className={l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>{fmtDMY(l.reminder_date)}</span>{reminderTickable(l) && (<button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleLeadReminder(l)} className={`${tickBtn(!!l.reminder_done)} !w-6 !h-6 !text-xs`}>✓</button>)}</div>)}</>) : (<span className="inline-flex items-center gap-1.5 flex-wrap">{l.employee_remarks || '—'}{l.reminder_date ? (<><span className={`text-xs text-graphite-500 ${l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}`}>{fmtDMY(l.reminder_date)}</span>{reminderTickable(l) && (<button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleLeadReminder(l)} className={tickBtn(!!l.reminder_done)}>✓</button>)}</>) : null}</span>)}</div>)}
+                        ) : (<div className="text-sm text-graphite-900 mt-1 break-words whitespace-pre-wrap">{l.work_history?.length ? (<>{l.work_history.map((entry: any, index: number) => <div key={`m-remark-${index}`} className="border-b border-graphite-100 pb-2 mb-2 last:border-b-0 last:mb-0"><div><b>{index + 1}.</b> {String(entry.remarks || '').replace(/\n?\[[^\]]*\]\s*$/u, '').trim() || '—'}</div>{entry.at && <div className="mt-1 inline-flex items-baseline gap-3 text-xs font-semibold text-brand-700 tabular-nums whitespace-nowrap"><span>{fmtDate(entry.at)}</span><span>{fmtTime(entry.at)}</span></div>}{entry.reminder_date ? <span className="mt-0.5 block text-xs text-graphite-500 tabular-nums inline-flex items-center gap-1"><span className={entry.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>Reminder: {fmtDMY(entry.reminder_date)}</span>{entry.id && reminderTickable(l) && (<button type="button" title={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleEntryReminder(l, entry)} className={`${tickBtn(!!entry.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}>✓</button>)}</span> : null}</div>)}{l.reminder_date && !(l.work_history || []).some((entry: any) => entry.reminder_date && String(entry.reminder_date).slice(0, 10) === String(l.reminder_date || '').slice(0, 10)) && (<div className="mt-1 text-xs text-graphite-500 tabular-nums inline-flex items-center gap-1"><span className={l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>{fmtDMY(l.reminder_date)}</span>{reminderTickable(l) && (<button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleLeadReminder(l)} className={`${tickBtn(!!l.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}>✓</button>)}</div>)}</>) : (<span className="inline-flex items-center gap-1.5 flex-wrap">{l.employee_remarks || '—'}{l.reminder_date ? (<><span className={`text-xs text-graphite-500 ${l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}`}>{fmtDMY(l.reminder_date)}</span>{reminderTickable(l) && (<button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleLeadReminder(l)} className={tickBtn(!!l.reminder_done)}>✓</button>)}</>) : null}</span>)}</div>)}
                       </div>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -2888,9 +2966,12 @@ export function Leads() {
               })}
             </div>
           )}
-          <div ref={tableScroll.ref} className={`relative isolate w-full overflow-x-auto drag-scroll hidden md:block ${tableScroll.dragging ? 'is-dragging' : ''}`}>
-            <div className="text-[11px] text-graphite-400 mb-1 hidden md:block select-none" aria-hidden="true">⇔ Drag to see more columns</div>
-            <table className={`w-full table-fixed border-separate border-spacing-0 text-sm [&_td]:border-graphite-100 [&_td]:break-words ${role === 'EMPLOYEE' ? 'min-w-[2270px]' : 'min-w-[2290px]'}`}>
+          <TableScroll
+            minWidthClass={role === 'EMPLOYEE' ? 'min-w-[2270px]' : 'min-w-[2290px]'}
+            className="hidden md:block"
+            hint="⇔ Swipe sideways to see all columns"
+          >
+            <table className="w-full table-fixed border-separate border-spacing-0 text-sm [&_td]:border-graphite-100 [&_td]:break-words">
               <thead className="bg-graphite-50"><tr>
                 <th className="th whitespace-nowrap align-top w-[144px] sm:w-[160px] !px-2 sm:!px-4 !text-[10px] sm:!text-xs sticky left-0 z-20 bg-graphite-50">Enquiry Number</th>
                 <th className="th whitespace-nowrap align-top w-[200px] sm:w-[240px] !px-2 sm:!px-4 !text-[10px] sm:!text-xs sticky left-[144px] sm:left-[160px] z-20 bg-graphite-50 shadow-[4px_0_8px_-4px_rgba(0,0,0,0.15)]">Customer details</th>
@@ -2968,7 +3049,7 @@ export function Leads() {
                     <td className="td align-top text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       {canEditProductCars(l) && !isFrozen(l) ? (
                         <input
-                          className="input text-xs text-center w-full max-w-[5.5rem]"
+                          className="input text-base text-center w-full max-w-[5.5rem]"
                           type="number"
                           min="2"
                           step={allowsOddCars(prodName(l, nameOf)) ? 1 : 2}
@@ -2991,7 +3072,7 @@ export function Leads() {
                     <td className="td align-top" onClick={(e) => e.stopPropagation()}>
                       {role === 'EMPLOYEE' && canEditProductCars(l) && !isFrozen(l) ? (
                         <select
-                          className="input text-xs w-full max-w-[12rem]"
+                          className="input text-base w-full max-w-[12rem]"
                           disabled={savingId === l.id}
                           value={l.product_id || ''}
                           onChange={(e) => saveProductCars(l, e.target.value, l.quantity_raw || '')}
@@ -3003,7 +3084,7 @@ export function Leads() {
                     </td>
                     <td className="td align-top">
                       {canEditWorkFields(l) && !isFrozen(l) ? (
-                        <select className="input text-xs" disabled={isOutreachLocked(l)} value={draftFor(l).review}
+                        <select className="input text-base" disabled={isOutreachLocked(l)} value={draftFor(l).review}
                           onChange={(e) => setDrafts((current) => ({ ...current, [l.id]: { ...draftFor(l), review: e.target.value } }))}>
                           <option value="">Select category…</option>
                           {reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}
@@ -3011,12 +3092,12 @@ export function Leads() {
                       ) : (<div className="space-y-2 pr-1 text-sm leading-5">{l.work_history?.length ? l.work_history.map((entry: any, index: number) => <div key={`category-${index}`} className="text-sm"><b>{index + 1}.</b> {entry.category || '—'}</div>) : (l.customer_review || '—')}</div>)}
                       {canEditWorkFields(l) && !isFrozen(l) && (isOutreachLocked(l)
                         ? <span className="inline-block mt-1 text-xs font-semibold text-emerald-700">{isConvertedLocked(l) ? '✓ Converted — cannot be edited' : '✓ Not interested — click Reopen for email and quotation'}</span>
-                        : <button type="button" className="btn-primary !px-2 !py-1 text-xs mt-1" disabled={savingId === l.id || workFormIncomplete(draftFor(l), l)} onClick={() => saveLead(l)}>{savingId === l.id ? 'Saving…' : 'Save'}</button>)}
-                      {role === 'EMPLOYEE' && !isFrozen(l) && (followupForms[l.id] || []).map((form, index) => <div key={`category-${index}`} className="mt-2"><select className="input text-xs" value={form.review} onChange={(e) => setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, review: e.target.value } : item) }))}><option value="">Select category…</option>{reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select><button type="button" className="btn-primary !px-2 !py-1 text-xs mt-1" disabled={savingId === l.id || workFormIncomplete(form, l)} onClick={() => saveFollowup(l, index)}>{savingId === l.id ? 'Saving…' : `Save follow-up ${(l.work_history?.length || 1) + index + 1}`}</button></div>)}
+                        : <button type="button" className="btn-primary !px-2 text-sm mt-1" disabled={savingId === l.id || workFormIncomplete(draftFor(l), l)} onClick={() => saveLead(l)}>{savingId === l.id ? 'Saving…' : 'Save'}</button>)}
+                      {role === 'EMPLOYEE' && !isFrozen(l) && (followupForms[l.id] || []).map((form, index) => <div key={`category-${index}`} className="mt-2"><select className="input text-base" value={form.review} onChange={(e) => setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, review: e.target.value } : item) }))}><option value="">Select category…</option>{reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select><button type="button" className="btn-primary !px-2 text-sm mt-1" disabled={savingId === l.id || workFormIncomplete(form, l)} onClick={() => saveFollowup(l, index)}>{savingId === l.id ? 'Saving…' : `Save follow-up ${(l.work_history?.length || 1) + index + 1}`}</button></div>)}
                     </td>
                     <td className="td align-top">
                       {canEditWorkFields(l) && !isFrozen(l) ? (
-                        <select className="input text-xs" disabled={isOutreachLocked(l)} value={draftFor(l).progress}
+                        <select className="input text-base" disabled={isOutreachLocked(l)} value={draftFor(l).progress}
                           onChange={(e) => selectProgress(l, e.target.value)}>
                           <option value="">Select progress…</option>
                           {actionOptions.map((option) => {
@@ -3027,7 +3108,7 @@ export function Leads() {
                       ) : (<div className="space-y-2 pr-1 text-sm leading-5">{l.work_history?.length ? labeledProgressHistory(l.work_history).map((entry: any, index: number) => <div key={`action-${index}`} className="text-sm"><b>{index + 1}.</b> {entry.displayAction}</div>) : nameOf('statuses', l.status_id)}</div>)}
                       {role === 'EMPLOYEE' && !isFrozen(l) && (followupForms[l.id] || []).map((form, index) => (
                         <div key={`progress-${index}`}>
-                          <select className="input text-xs mt-2" value={form.progress} onChange={(e) => { const value = e.target.value; setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, progress: value } : item) })); if (!value) setItems((current) => current.map((item) => item.id === l.id ? { ...item, status_id: statusId('Assigned') } : item)); }}>
+                          <select className="input text-base mt-2" value={form.progress} onChange={(e) => { const value = e.target.value; setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, progress: value } : item) })); if (!value) setItems((current) => current.map((item) => item.id === l.id ? { ...item, status_id: statusId('Assigned') } : item)); }}>
                             <option value="">Select progress…</option>
                             {actionOptions.map((option) => {
                               const match = masters?.statuses?.find((s: any) => String(s.name || '').trim().toLowerCase() === option.trim().toLowerCase());
@@ -3036,7 +3117,7 @@ export function Leads() {
                           </select>
                         </div>
                       ))}
-                      {role === 'EMPLOYEE' && !isFrozen(l) && <button type="button" className="btn-secondary !px-2 !py-1 text-base font-bold ml-2" disabled={isOutreachLocked(l)} onClick={() => (followupForms[l.id]?.length ? closeFollowUp(l) : addFollowUp(l))} title={followupForms[l.id]?.length ? 'Close unsaved follow-up' : 'Add follow-up'}>{followupForms[l.id]?.length ? '×' : '+'}</button>}
+                      {role === 'EMPLOYEE' && !isFrozen(l) && <button type="button" className="btn-secondary !px-2 text-base font-bold ml-2" disabled={isOutreachLocked(l)} onClick={() => (followupForms[l.id]?.length ? closeFollowUp(l) : addFollowUp(l))} title={followupForms[l.id]?.length ? 'Close unsaved follow-up' : 'Add follow-up'}>{followupForms[l.id]?.length ? '×' : '+'}</button>}
                     </td>
                     <td className="td align-top">
                       {canEditWorkFields(l) && !isFrozen(l) ? (
@@ -3064,7 +3145,7 @@ export function Leads() {
                             type="date"
                             aria-label="Reminder date (optional)"
                             title={reminderUnlocked(draftFor(l), l) ? 'Optional reminder date' : 'Fill Category, Work Action and Remarks first'}
-                            className="input text-xs w-full min-w-0"
+                            className="input text-base w-full min-w-0"
                             min={todayISO}
                             disabled={isOutreachLocked(l) || savingId === l.id || !reminderUnlocked(draftFor(l), l)}
                             value={draftFor(l).reminderDate}
@@ -3085,7 +3166,7 @@ export function Leads() {
                                       aria-label={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'}
                                       disabled={savingId === l.id}
                                       onClick={(e) => { e.stopPropagation(); toggleEntryReminder(l, entry); }}
-                                      className={`${tickBtn(!!entry.reminder_done)} !w-6 !h-6 !text-xs`}
+                                      className={`${tickBtn(!!entry.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}
                                     >
                                       ✓
                                     </button>
@@ -3104,7 +3185,7 @@ export function Leads() {
                                   aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'}
                                   disabled={savingId === l.id}
                                   onClick={(e) => { e.stopPropagation(); toggleLeadReminder(l); }}
-                                  className={`${tickBtn(!!l.reminder_done)} !w-6 !h-6 !text-xs`}
+                                  className={`${tickBtn(!!l.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}
                                 >
                                   ✓
                                 </button>
@@ -3122,7 +3203,7 @@ export function Leads() {
                           type="date"
                           aria-label={`Follow-up ${index + 2} reminder date (optional)`}
                           title={reminderUnlocked(form, l) ? 'Optional reminder date' : 'Fill Category, Work Action and Remarks first'}
-                          className="input text-xs w-full min-w-0 mt-2"
+                          className="input text-base w-full min-w-0 mt-2"
                           min={todayISO}
                           disabled={!reminderUnlocked(form, l)}
                           value={form.reminderDate}
@@ -3139,7 +3220,7 @@ export function Leads() {
                           {isConvertedLocked(l) ? (
                             <span className="text-xs font-semibold text-emerald-700">✓ Done</span>
                           ) : (
-                            <button type="button" data-reopen={l.sla_state === 'COMPLETED' ? '' : undefined} className={`btn-secondary !px-3 !py-1 text-xs ${l.sla_state === 'COMPLETED' ? '!bg-amber-100 !text-amber-900 !border-amber-300 hover:!bg-amber-200' : '!bg-blue-600 !text-white !border-blue-600 hover:!bg-blue-700'}`}
+                            <button type="button" data-reopen={l.sla_state === 'COMPLETED' ? '' : undefined} className={`btn-secondary !px-3 text-sm ${l.sla_state === 'COMPLETED' ? '!bg-amber-100 !text-amber-900 !border-amber-300 hover:!bg-amber-200' : '!bg-blue-600 !text-white !border-blue-600 hover:!bg-blue-700'}`}
                               disabled={savingId === l.id}
                               onClick={() => saveLead(l, l.sla_state !== 'COMPLETED')}>
                               {savingId === l.id ? 'Saving…' : l.sla_state === 'COMPLETED' ? 'Reopen' : 'Done'}
@@ -3157,7 +3238,7 @@ export function Leads() {
                             <div className="flex flex-col items-center gap-1">
                               <button
                                 type="button"
-                                className="btn-primary !px-2 !py-1 text-xs"
+                                className="btn-primary !px-2 text-sm"
                                 onClick={(e) => {
                                   if (isOutreachLocked(l)) { e.preventDefault(); e.stopPropagation(); setValidationMessage(lockedLeadMessage(l)); return; }
                                   setQuoteFormLead(l);
@@ -3170,7 +3251,7 @@ export function Leads() {
                                 <button
                                   type="button"
                                   data-quote-pdf
-                                  className="btn-secondary !px-2 !py-1 text-[10px]"
+                                  className="btn-secondary !px-2 text-xs"
                                   title={`Download ${l.quotation_form.quotation_number} PDF`}
                                   onClick={async (e) => {
                                     e.preventDefault();
@@ -3239,7 +3320,7 @@ export function Leads() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
           </>
         )}
         <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2 px-3 sm:px-4 py-3 border-t border-graphite-100 text-sm">
@@ -3284,34 +3365,33 @@ export function Leads() {
           }}
         />
       )}
-      {conversionToConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 pb-[env(safe-area-inset-bottom)]" onClick={() => setConversionToConfirm(null)}>
-          <div role="dialog" aria-modal="true" aria-labelledby="confirm-conversion-title" className="card w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-6" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key === 'Escape') setConversionToConfirm(null); }}>
-            <h3 id="confirm-conversion-title" className="text-lg font-semibold text-graphite-900">Complete converted lead?</h3>
-            <p className="text-sm text-graphite-600 mt-2">Once completed, this converted lead cannot be edited or reopened. Select Cancel to recheck the details, or OK to complete it.</p>
-            <div className="flex justify-end gap-2 mt-5">
-              <button type="button" className="btn-secondary min-h-[44px]" autoFocus onClick={() => setConversionToConfirm(null)}>Cancel</button>
-              <button type="button" className="btn-primary min-h-[44px]" onClick={() => saveLead(conversionToConfirm, true, true)}>OK</button>
-            </div>
-          </div>
-        </div>
-      )}
-      {validationMessage && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 pb-[env(safe-area-inset-bottom)]" onClick={() => setValidationMessage('')}>
-          <div className="card w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-6" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-lg font-semibold text-graphite-900">{validationMessage.includes('cannot be edited') ? 'Cannot edit this lead' : validationMessage.toLowerCase().includes('car') ? 'Check the car count' : 'Complete the lead details'}</h3>
-            <p className="text-sm text-graphite-600 mt-2 break-words">{validationMessage}</p>
-            <div className="flex justify-end mt-5"><button type="button" className="btn-primary min-h-[44px] px-6" onClick={() => setValidationMessage('')}>OK</button></div>
-          </div>
-        </div>
-      )}
+      <Modal
+        open={!!conversionToConfirm}
+        onClose={() => setConversionToConfirm(null)}
+        title="Complete converted lead?"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setConversionToConfirm(null)}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={() => saveLead(conversionToConfirm!, true, true)}>OK</button>
+          </>
+        }
+      >
+        <p className="text-sm text-graphite-600">Once completed, this converted lead cannot be edited or reopened. Select Cancel to recheck the details, or OK to complete it.</p>
+      </Modal>
+      <Modal
+        open={!!validationMessage}
+        onClose={() => setValidationMessage('')}
+        title={validationMessage.includes('cannot be edited') ? 'Cannot edit this lead' : validationMessage.toLowerCase().includes('car') ? 'Check the car count' : 'Complete the lead details'}
+        footer={<button type="button" className="btn-primary px-6" onClick={() => setValidationMessage('')}>OK</button>}
+      >
+        <p className="text-sm text-graphite-600 break-words">{validationMessage}</p>
+      </Modal>
     </div>
   );
 }
 
 /* ================= EMPLOYEE LEADS ================= */
 export function EmployeeLeads() {
-  const tableScroll = useDragScroll<HTMLDivElement>();
   const [masters, setMasters] = useState<any>(null);
   const [empId, setEmpId] = useState('');
   const [items, setItems] = useState<any[]>([]);
@@ -3390,11 +3470,11 @@ export function EmployeeLeads() {
       <PageHeader title="Employee Leads" subtitle="Select an employee to see all data of their assigned customers." />
       <div className="card p-4 mb-4 flex flex-wrap gap-3 items-center">
         <label className="text-xs font-medium text-graphite-600">Employee</label>
-        <select className="input !w-64" value={empId} onChange={(e) => { setEmpId(e.target.value); setPage(1); }}>
+        <select className="input w-full sm:!w-64" value={empId} onChange={(e) => { setEmpId(e.target.value); setPage(1); }}>
           <option value="">Select employee…</option>
           {masters?.employees?.map((e: any) => <option key={e.id} value={e.id}>{e.name}</option>)}
         </select>
-        <select className="input !w-48" value={starred} onChange={(e) => setStarred(e.target.value)}><option value="">All leads</option><option value="1">★ Starred only</option></select>
+        <select className="input w-full sm:!w-48" value={starred} onChange={(e) => setStarred(e.target.value)}><option value="">All leads</option><option value="1">★ Starred only</option></select>
         {empName && <span className="text-sm text-graphite-500">{total} customer{total === 1 ? '' : 's'} assigned{total > LEAD_PAGE_SIZE ? ` · page ${page} of ${pageCount}` : ''}</span>}
       </div>
       {error && <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3 mb-4">{error}</div>}
@@ -3445,12 +3525,35 @@ export function EmployeeLeads() {
               })}
             </div>
           </div>
+          <div className="block md:hidden space-y-3">
+            {items.map((l) => (
+              <div key={`m-emp-${l.id}`} className={`card p-3 min-w-0 ${leadRowColour(l, nameOf('statuses', l.status_id))}`}>
+                <div className="flex items-start gap-1.5">
+                  <button type="button" className="tap-target shrink-0 text-lg leading-none rounded-md" aria-label={l.is_starred ? 'Unstar lead' : 'Star lead'} onClick={() => void toggleStar(l)}>{l.is_starred ? '★' : '☆'}</button>
+                  <div className="min-w-0 flex-1">
+                    <Link to={`/leads/${l.id}`} className="font-semibold text-brand-700 text-sm break-words">{l.enquiry_number}</Link>
+                    <div className="font-medium text-graphite-900 break-words">{l.customer_name || '—'}</div>
+                    <div className="text-sm text-graphite-600 break-words">{l.company_name || '—'} · {l.city || '—'}</div>
+                  </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <StatusBadge value={l.primary_employee_id && nameOf('statuses', l.status_id) === 'New Lead' ? 'Assigned' : nameOf('statuses', l.status_id)} />
+                    <SlaBadge value={l.sla_state} />
+                  </div>
+                </div>
+                <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                  <div className="min-w-0"><dt className="text-graphite-500 uppercase tracking-wide font-semibold">Contact</dt><dd className="text-graphite-900 break-all [overflow-wrap:anywhere]">{l.contact_number || '—'}</dd></div>
+                  <div className="min-w-0"><dt className="text-graphite-500 uppercase tracking-wide font-semibold">Lead value</dt><dd className="text-graphite-900 tabular-nums font-semibold">{moneyCell(l.lead_value)}</dd></div>
+                  <div className="min-w-0"><dt className="text-graphite-500 uppercase tracking-wide font-semibold">Product</dt><dd className="text-graphite-900 break-words">{l.product_name || prodName(l, nameOf)}</dd></div>
+                  <div className="min-w-0"><dt className="text-graphite-500 uppercase tracking-wide font-semibold">Due</dt><dd className="text-graphite-900 tabular-nums">{fmtDT(l.sla_deadline)}</dd></div>
+                </dl>
+              </div>
+            ))}
+          </div>
           <div className="card overflow-hidden">
-            <div ref={tableScroll.ref} className={`overflow-x-auto drag-scroll ${tableScroll.dragging ? 'is-dragging' : ''}`}>
-              <div className="text-[11px] text-graphite-400 px-4 pt-2 select-none" aria-hidden="true">⇔ Drag to see more columns</div>
-              <table className="w-full min-w-[1280px]">
+            <TableScroll minWidthClass="min-w-[1280px]" hint="⇔ Swipe sideways to see all columns">
+              <table className="w-full">
                 <thead className="bg-graphite-50"><tr>
-                  <th className="th">Enquiry</th><th className="th">Customer details</th>
+                  <th className="th sticky left-0 z-10 bg-graphite-50">Enquiry</th><th className="th">Customer details</th>
                   <th className="th min-w-[260px] w-[280px]">Contact / Email</th><th className="th text-center">Cars</th><th className="th text-right">{moneyHeader('Lead Value')}</th><th className="th">Source</th>
                   <th className="th">Product</th><th className="th">Status</th><th className="th">Overdue</th>
                   <th className="th">Due date</th>
@@ -3459,7 +3562,7 @@ export function EmployeeLeads() {
                 <tbody>
                   {items.map((l) => (
                     <tr key={l.id} className={leadRowColour(l, nameOf('statuses', l.status_id))}>
-                      <td className="td font-semibold text-brand-700 whitespace-nowrap"><button type="button" className={`mr-2 text-lg ${l.is_starred ? 'text-amber-500' : 'text-graphite-300'}`} aria-label={l.is_starred ? 'Unstar lead' : 'Star lead'} onClick={() => void toggleStar(l)}>{l.is_starred ? '★' : '☆'}</button><Link to={`/leads/${l.id}`}>{l.enquiry_number}</Link></td>
+                      <td className="td sticky left-0 z-10 font-semibold text-brand-700 whitespace-nowrap bg-white"><button type="button" className="tap-target mr-1 text-lg leading-none rounded-md" aria-label={l.is_starred ? 'Unstar lead' : 'Star lead'} onClick={() => void toggleStar(l)}>{l.is_starred ? '★' : '☆'}</button><Link to={`/leads/${l.id}`}>{l.enquiry_number}</Link></td>
                       <td className="td">
                         <div className="font-medium text-graphite-900">{l.customer_name || '—'}</div>
                         <div className="text-sm text-graphite-700 mt-1.5">{l.company_name || '—'}</div>
@@ -3482,14 +3585,14 @@ export function EmployeeLeads() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableScroll>
             {total > LEAD_PAGE_SIZE && (
               <div className="flex flex-col sm:flex-row gap-3 items-center justify-between px-4 py-3 border-t border-graphite-100 text-sm">
                 <span className="text-graphite-600 tabular-nums">Showing {firstRow}–{lastRow} of {total}</span>
                 <div className="flex items-center gap-2">
-                  <button type="button" className="btn-secondary min-h-[40px]" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</button>
+                  <button type="button" className="btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</button>
                   <span className="px-2 text-graphite-600 tabular-nums">Page {page} / {pageCount}</span>
-                  <button type="button" className="btn-secondary min-h-[40px]" disabled={page >= pageCount} onClick={() => setPage((p) => Math.min(pageCount, p + 1))}>Next</button>
+                  <button type="button" className="btn-secondary" disabled={page >= pageCount} onClick={() => setPage((p) => Math.min(pageCount, p + 1))}>Next</button>
                 </div>
               </div>
             )}
@@ -3742,7 +3845,7 @@ export function LeadDetail({ id }: { id: string }) {
             <p className="text-graphite-600 mt-1 text-lg">{l.customer_name || '—'} {l.company_name && <span className="text-graphite-400">· {l.company_name}</span>}</p>
             <div className="flex flex-wrap gap-x-5 gap-y-1 mt-2 text-sm">
               <span>📞 {l.contact_number ? (frozen ? <span className="font-semibold">{l.contact_number}</span> : <a className="text-brand-700 font-semibold hover:underline" href={`tel:${String(l.contact_number).replace(/\s/g, '')}`}>{l.contact_number}</a>) : '—'}{l.alternate_contact ? <span className="text-graphite-400"> (alt: {l.alternate_contact})</span> : null}</span>
-              <span>✉️ {l.email ? ((leadLocked || frozen) ? <span className="font-semibold">{l.email}</span> : <a className="text-brand-700 font-semibold hover:underline" href={`mailto:${l.email}`}>{l.email}</a>) : <span className="text-graphite-400">No email</span>}</span>
+              <span className="min-w-0 break-all [overflow-wrap:anywhere]">✉️ {l.email ? ((leadLocked || frozen) ? <span className="font-semibold">{l.email}</span> : <a className="text-brand-700 font-semibold hover:underline" href={`mailto:${l.email}`}>{l.email}</a>) : <span className="text-graphite-400">No email</span>}</span>
               <span>🚗 {l.quantity_raw ? `${l.quantity_raw} cars` : '—'}</span>
               <span className="font-semibold text-graphite-900">💰 Lead Value {inr(l.lead_value)}</span>
             </div>
@@ -4030,7 +4133,7 @@ export function LeadDetail({ id }: { id: string }) {
                 <p className="text-xs text-graphite-500 mt-2 tabular-nums inline-flex items-center gap-1.5">
                   <span className={l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>{fmtDMY(l.reminder_date)}</span>
                   {role !== 'EMPLOYEE' && !leadLocked && !frozen && (
-                    <button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={busy} onClick={toggleDetailReminder} className={`inline-flex items-center justify-center w-7 h-7 rounded-md border text-sm shrink-0 ${l.reminder_done ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700' : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`}>✓</button>
+                    <button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={busy} onClick={toggleDetailReminder} className={`tap-target rounded-md border text-sm shrink-0 ${l.reminder_done ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700' : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`}>✓</button>
                   )}
                 </p>
               )}
@@ -4047,7 +4150,7 @@ export function LeadDetail({ id }: { id: string }) {
           <div className="flex gap-1 border-b border-graphite-200 px-4 pt-3 text-sm font-medium">
             {(['timeline', 'history'] as const).map((t) => (
               <button key={t} onClick={() => setTab(t)}
-                className={`px-3 py-2 capitalize rounded-t-lg ${tab === t ? 'text-brand-700 border-b-2 border-brand-600 -mb-px bg-brand-50/50' : 'text-graphite-500 hover:text-graphite-800'}`}>
+                className={`min-h-[44px] px-3 py-2 capitalize rounded-t-lg ${tab === t ? 'text-brand-700 border-b-2 border-brand-600 -mb-px bg-brand-50/50' : 'text-graphite-500 hover:text-graphite-800'}`}>
                 {t} ({t === 'timeline' ? l.activities?.length ?? 0 : l.history?.length ?? 0})
               </button>
             ))}
@@ -4066,7 +4169,7 @@ export function LeadDetail({ id }: { id: string }) {
                       <p className="text-xs text-graphite-500 mt-1 tabular-nums inline-flex items-center gap-1.5">
                         <span className={a.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>{fmtDMY(a.reminder_date)}</span>
                         {role !== 'EMPLOYEE' && !leadLocked && !frozen && a.id && (
-                          <button type="button" title={a.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={a.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={busy} onClick={() => toggleDetailEntryReminder(a)} className={`inline-flex items-center justify-center w-6 h-6 rounded-md border text-xs shrink-0 ${a.reminder_done ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700' : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`}>✓</button>
+                          <button type="button" title={a.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={a.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={busy} onClick={() => toggleDetailEntryReminder(a)} className={`tap-target rounded-md border text-sm shrink-0 ${a.reminder_done ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700' : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`}>✓</button>
                         )}
                       </p>
                     )}
@@ -4075,7 +4178,7 @@ export function LeadDetail({ id }: { id: string }) {
               </ol>
             ))}
             {tab === 'history' && ((l.history || []).length === 0 ? <EmptyState title="No status changes" /> : (
-              l.history.map((h: any) => <div key={h.id} className="border-b py-2 text-sm">{nameOf('statuses', h.old)} → <b>{nameOf('statuses', h.new)}</b>{h.reason && <span className="text-graphite-500"> — {h.reason}</span>}</div>)
+              l.history.map((h: any) => <div key={h.id} className="border-b py-2 text-sm break-words">{nameOf('statuses', h.old)} → <b>{nameOf('statuses', h.new)}</b>{h.reason && <span className="text-graphite-500 break-words"> — {h.reason}</span>}</div>)
             ))}
           </div>
         </div>
@@ -4251,8 +4354,8 @@ export function ImportPage() {
 
   const SkippedTable = ({ rows, mode }: { rows: any[]; mode: 'preview' | 'review' }) => (
     rows.length === 0 ? <EmptyState title="None" hint={mode === 'preview' ? 'No rows in this category.' : 'All cleared.'} /> : (
-      <div className="overflow-x-auto -mx-5 px-5">
-        <table className="w-full min-w-[980px]">
+      <TableScroll minWidthClass="min-w-[980px]">
+        <table className="w-full">
           <thead className="bg-graphite-50">
             <tr>
               <th className="th">Row</th><th className="th">Enq</th><th className="th">Name</th>
@@ -4277,16 +4380,16 @@ export function ImportPage() {
                 <td className="td text-xs text-red-700">{r.error || (r.errors || []).join(', ') || '—'}</td>
                 {mode === 'review' && (
                   <td className="td text-right whitespace-nowrap space-x-1">
-                    <button type="button" className="btn-secondary !px-2 !py-1 text-xs" onClick={() => openEdit(r)}>Correct</button>
-                    <button type="button" className="btn-primary !px-2 !py-1 text-xs" disabled={busy} onClick={() => promote(r.id)}>Add to leads</button>
-                    <button type="button" className="btn-secondary !px-2 !py-1 text-xs" disabled={busy} onClick={() => dismiss(r.id)}>Delete</button>
+                    <button type="button" className="btn-secondary !px-2 text-sm" onClick={() => openEdit(r)}>Correct</button>
+                    <button type="button" className="btn-primary !px-2 text-sm" disabled={busy} onClick={() => promote(r.id)}>Add to leads</button>
+                    <button type="button" className="btn-secondary !px-2 text-sm" disabled={busy} onClick={() => dismiss(r.id)}>Delete</button>
                   </td>
                 )}
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
     )
   );
 
@@ -4301,9 +4404,9 @@ export function ImportPage() {
 
       <Card title="1 · Upload workbook">
         <div className="flex flex-wrap items-center gap-3">
-          <label className="flex-1 min-w-[240px] border-2 border-dashed border-graphite-300 rounded-xl px-4 py-6 text-center cursor-pointer hover:border-brand-400 hover:bg-brand-50/50 transition-colors">
+          <label className="flex-1 min-w-0 w-full border-2 border-dashed border-graphite-300 rounded-xl px-4 py-6 text-center cursor-pointer hover:border-brand-400 hover:bg-brand-50/50 transition-colors">
             <div className="text-2xl">📤</div>
-            <div className="text-sm font-medium mt-1">{file ? file.name : 'Choose .xlsx file…'}</div>
+            <div className="text-sm font-medium mt-1 truncate break-all" title={file?.name}>{file ? file.name : 'Choose .xlsx file…'}</div>
             <input type="file" accept=".xlsx" className="hidden" onChange={(e) => pickFile(e.target.files?.[0] || null)} />
           </label>
           <button onClick={() => up()} disabled={!file || busy} className="btn-primary">{busy ? 'Reading…' : 'List sheets'}</button>
@@ -4313,7 +4416,7 @@ export function ImportPage() {
       {sheets.length > 0 && (
         <Card title="2 · Choose sheet">
           <div className="flex flex-wrap items-center gap-3">
-            <select className="input !w-80" value={sheet} onChange={(e) => setSheet(e.target.value)}>
+            <select className="input w-full sm:!w-80" value={sheet} onChange={(e) => setSheet(e.target.value)}>
               {sheets.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
             <button onClick={() => up(sheet)} disabled={!sheet || busy} className="btn-primary">{busy ? 'Analyzing…' : 'Preview & validate'}</button>
@@ -4333,8 +4436,8 @@ export function ImportPage() {
               ))}
             </div>
             <p className="text-sm text-graphite-600 mb-3">Ready rows (first 50):</p>
-            <div className="overflow-x-auto -mx-5 px-5 mb-4">
-              <table className="w-full min-w-[900px]"><thead className="bg-graphite-50"><tr>
+            <TableScroll minWidthClass="min-w-[900px]" className="mb-4">
+              <table className="w-full"><thead className="bg-graphite-50"><tr>
                 <th className="th">Row</th><th className="th">Enq</th><th className="th">Date</th><th className="th">Name</th>
                 <th className="th">Company</th><th className="th">Phone</th><th className="th">Email</th><th className="th">City</th><th className="th">Cars</th>
                 <th className="th">Source</th><th className="th">Product</th>
@@ -4355,7 +4458,7 @@ export function ImportPage() {
                   </tr>
                 ))}</tbody>
               </table>
-            </div>
+            </TableScroll>
             <button onClick={confirm} disabled={confirming || (!res.valid && !res.duplicates && !res.invalid)} className="btn-primary">
               {confirming ? (importProgress || 'Importing…') : `4 · Confirm import (${res.valid} leads)`}{!confirming && (res.duplicates || res.invalid) ? ` · keep ${res.duplicates + res.invalid} for review` : ''}
             </button>
@@ -4366,11 +4469,11 @@ export function ImportPage() {
 
           {(previewDups.length > 0 || previewInvalid.length > 0) && (
             <Card title="Duplicates & invalid (saved for admin review after confirm)">
-              <div className="flex gap-2 mb-3 text-sm font-medium">
-                <button type="button" onClick={() => setTab('duplicates')} className={`px-3 py-1.5 rounded-lg ${tab === 'duplicates' ? 'bg-amber-100 text-amber-900' : 'bg-graphite-100 text-graphite-600'}`}>
+              <div className="flex flex-wrap gap-2 mb-3 text-sm font-medium">
+                <button type="button" onClick={() => setTab('duplicates')} className={`min-h-[44px] px-3 rounded-lg ${tab === 'duplicates' ? 'bg-amber-100 text-amber-900' : 'bg-graphite-100 text-graphite-600'}`}>
                   Duplicates ({previewDups.length})
                 </button>
-                <button type="button" onClick={() => setTab('invalid')} className={`px-3 py-1.5 rounded-lg ${tab === 'invalid' ? 'bg-red-100 text-red-900' : 'bg-graphite-100 text-graphite-600'}`}>
+                <button type="button" onClick={() => setTab('invalid')} className={`min-h-[44px] px-3 rounded-lg ${tab === 'invalid' ? 'bg-red-100 text-red-900' : 'bg-graphite-100 text-graphite-600'}`}>
                   Invalid ({previewInvalid.length})
                 </button>
               </div>
@@ -4392,8 +4495,8 @@ export function ImportPage() {
               <div className="font-semibold text-emerald-900 mb-2">
                 Assigned enquiry numbers ({createdLeads.length})
               </div>
-              <div className="overflow-x-auto rounded-lg border border-emerald-200 bg-white">
-                <table className="w-full min-w-[420px] text-sm">
+              <TableScroll minWidthClass="min-w-[420px]" bleed={false} className="rounded-lg border border-emerald-200 bg-white">
+                <table className="w-full text-sm">
                   <thead className="bg-emerald-50">
                     <tr>
                       <th className="th text-left">#</th>
@@ -4419,7 +4522,7 @@ export function ImportPage() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             </div>
           )}
         </div>
@@ -4427,21 +4530,21 @@ export function ImportPage() {
 
       {showReview && (
         <Card title="Admin review — Add to leads or Delete" action={
-          <button type="button" className="btn-secondary !px-3 !py-1.5 text-sm" onClick={() => { setErrors([]); setEditId(null); }}>
+          <button type="button" className="btn-secondary !px-3 text-sm" onClick={() => { setErrors([]); setEditId(null); }}>
             Close
           </button>
         }>
           <p className="text-sm text-graphite-500 mb-3">
             View skipped rows below. <b>Correct</b> fields if needed, then <b>Add to leads</b>. Enquiry numbers from Excel are ignored — the system assigns the next number. <b>Delete</b> removes it from this list.
           </p>
-          <div className="flex gap-2 mb-3 text-sm font-medium">
-            <button type="button" onClick={() => setTab('duplicates')} className={`px-3 py-1.5 rounded-lg ${tab === 'duplicates' ? 'bg-amber-100 text-amber-900' : 'bg-graphite-100 text-graphite-600'}`}>
+          <div className="flex flex-wrap gap-2 mb-3 text-sm font-medium">
+            <button type="button" onClick={() => setTab('duplicates')} className={`min-h-[44px] px-3 rounded-lg ${tab === 'duplicates' ? 'bg-amber-100 text-amber-900' : 'bg-graphite-100 text-graphite-600'}`}>
               Duplicates ({skippedDups.length})
             </button>
-            <button type="button" onClick={() => setTab('invalid')} className={`px-3 py-1.5 rounded-lg ${tab === 'invalid' ? 'bg-red-100 text-red-900' : 'bg-graphite-100 text-graphite-600'}`}>
+            <button type="button" onClick={() => setTab('invalid')} className={`min-h-[44px] px-3 rounded-lg ${tab === 'invalid' ? 'bg-red-100 text-red-900' : 'bg-graphite-100 text-graphite-600'}`}>
               Invalid ({skippedInvalid.length})
             </button>
-            <button type="button" onClick={() => setTab('ready')} className={`px-3 py-1.5 rounded-lg ${tab === 'ready' ? 'bg-emerald-100 text-emerald-900' : 'bg-graphite-100 text-graphite-600'}`}>
+            <button type="button" onClick={() => setTab('ready')} className={`min-h-[44px] px-3 rounded-lg ${tab === 'ready' ? 'bg-emerald-100 text-emerald-900' : 'bg-graphite-100 text-graphite-600'}`}>
               Ready ({skippedReady.length})
             </button>
           </div>
@@ -4451,8 +4554,8 @@ export function ImportPage() {
 
       {batches.length > 0 && (
         <Card title="Recent import batches">
-          <div className="overflow-x-auto -mx-5 px-5">
-            <table className="w-full min-w-[640px]">
+          <TableScroll minWidthClass="min-w-[640px]">
+            <table className="w-full">
               <thead className="bg-graphite-50"><tr>
                 <th className="th">File</th><th className="th">Status</th><th className="th text-right">Imported</th>
                 <th className="th text-right">Dup</th><th className="th text-right">Invalid</th><th className="th text-right">Actions</th>
@@ -4470,21 +4573,30 @@ export function ImportPage() {
                     <td className="td text-right">{b.duplicates}</td>
                     <td className="td text-right">{b.invalid}</td>
                     <td className="td text-right">
-                      <button type="button" className="btn-secondary !px-2 !py-1 text-xs" onClick={() => loadErrors(b.id)}>View skipped</button>
+                      <button type="button" className="btn-secondary !px-2 text-sm" onClick={() => loadErrors(b.id)}>View skipped</button>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
         </Card>
       )}
 
-      {editId && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => setEditId(null)}>
-          <div className="card p-6 w-full max-w-lg space-y-3" onClick={(e) => e.stopPropagation()}>
-            <h3 className="font-semibold text-graphite-900">Correct row</h3>
-            <div className="grid grid-cols-2 gap-3">
+      <Modal
+        open={!!editId}
+        onClose={() => setEditId(null)}
+        title="Correct row"
+        size="lg"
+        busy={busy}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setEditId(null)}>Cancel</button>
+            <button type="button" className="btn-primary" disabled={busy} onClick={saveEdit}>Save</button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="col-span-2">
                 <label className="text-xs font-medium text-graphite-600">Name</label>
                 <input className="input mt-1" value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
@@ -4536,14 +4648,8 @@ export function ImportPage() {
                   ))}
                 </select>
               </div>
-            </div>
-            <div className="flex gap-2 justify-end">
-              <button type="button" className="btn-secondary" onClick={() => setEditId(null)}>Cancel</button>
-              <button type="button" className="btn-primary" disabled={busy} onClick={saveEdit}>Save</button>
-            </div>
-          </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }
@@ -4561,21 +4667,22 @@ function BarCard({ title, data, x, y, onDownload }: {
   title: string; data: any[]; x: string; y: string; onDownload?: () => void;
 }) {
   const rows = barRows(data);
+  const total = rows.reduce((sum: number, r: any) => sum + (Number(r[y]) || 0), 0);
   return (
     <Card title={title} action={onDownload && (
-      <button type="button" className="btn-secondary !px-3 !py-1 text-xs" onClick={onDownload}>
+      <button type="button" className="btn-secondary !px-3 text-sm" onClick={onDownload}>
         Download Excel
       </button>
     )}>
       {rows.length === 0 ? <EmptyState title="No data" /> : (
         <div className="h-80">
           <ResponsiveContainer>
-            <BarChart data={rows} margin={{ top: 8, right: 12, left: 8, bottom: 72 }}>
+            <BarChart data={rows} margin={{ top: 20, right: 12, left: 8, bottom: 72 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
               <XAxis
                 dataKey={x}
                 type="category"
-                interval={0}
+                interval="preserveStartEnd"
                 angle={-28}
                 textAnchor="end"
                 height={70}
@@ -4583,7 +4690,9 @@ function BarCard({ title, data, x, y, onDownload }: {
               />
               <YAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
               <Tooltip />
-              <Bar dataKey={y} fill="#65A30D" radius={[4, 4, 0, 0]} />
+              <Bar dataKey={y} fill="#65A30D" radius={[4, 4, 0, 0]}>
+                {pctLabel(y, total, rows.length > 8 ? 9 : 10)}
+              </Bar>
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -4669,7 +4778,6 @@ export function Reports() {
   const [detailedLeadFilters, setDetailedLeadFilters] = useState<LeadFilters>(emptyLeadFilters);
   /** Params of the last successful Apply, so Excel/PDF always match the table on screen. */
   const [appliedDetailedParams, setAppliedDetailedParams] = useState<Record<string, string>>({});
-  const detailedTableScroll = useDragScroll<HTMLDivElement>();
   const [masters, setMasters] = useState<any>(null);
   useEffect(() => {
     api.get('/masters').then((r) => setMasters(r.data)).catch(() => { /* dropdowns stay usable with defaults */ });
@@ -5037,7 +5145,7 @@ export function Reports() {
       {f.mode === 'month' ? (
         <div>
           <label className="text-xs font-medium text-graphite-600">Select Month</label>
-          <input type="month" className="input mt-1" max={today.slice(0, 7)} value={f.month} onChange={(e) => setF({ ...f, month: e.target.value, year: (e.target.value || '').slice(0, 4) || f.year })} />
+          <MonthPicker value={f.month} max={today.slice(0, 7)} onChange={(v) => setF({ ...f, month: v, year: v.slice(0, 4) || f.year })} />
         </div>
       ) : f.mode === 'year' ? (
         <div>
@@ -5297,12 +5405,14 @@ export function Reports() {
                 {lvProducts.every((r: any) => !r.lead_value) ? <EmptyState title="No lead value in this range" /> : (
                   <div className="h-72">
                     <ResponsiveContainer>
-                      <BarChart data={lvProducts} margin={{ top: 8, right: 8, left: 0, bottom: 56 }}>
+                      <BarChart data={lvProducts} margin={{ top: 20, right: 8, left: 0, bottom: 56 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="product" interval={0} angle={-25} textAnchor="end" height={60} tick={{ fontSize: 9 }} />
+                        <XAxis dataKey="product" interval="preserveStartEnd" angle={-25} textAnchor="end" height={60} tick={{ fontSize: 11 }} />
                         <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `₹${Number(v).toLocaleString('en-IN', { notation: 'compact' })}`} />
                         <Tooltip formatter={(v: any) => inr(v)} />
-                        <Bar dataKey="lead_value" name="Lead Value" fill="#3F6212" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="lead_value" name="Lead Value" fill="#3F6212" radius={[4, 4, 0, 0]}>
+                          {pctLabel('lead_value', lvProducts.reduce((s: number, r: any) => s + (Number(r.lead_value) || 0), 0))}
+                        </Bar>
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -5313,20 +5423,22 @@ export function Reports() {
                 {lvSources.every((r: any) => !r.lead_value) ? <EmptyState title="No source lead value in this range" /> : (
                   <div className="h-72">
                     <ResponsiveContainer>
-                      <BarChart data={lvSources} margin={{ top: 8, right: 8, left: 0, bottom: 56 }}>
+                      <BarChart data={lvSources} margin={{ top: 20, right: 8, left: 0, bottom: 56 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="source" interval={0} angle={-25} textAnchor="end" height={60} tick={{ fontSize: 9 }} />
+                        <XAxis dataKey="source" interval="preserveStartEnd" angle={-25} textAnchor="end" height={60} tick={{ fontSize: 11 }} />
                         <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `₹${Number(v).toLocaleString('en-IN', { notation: 'compact' })}`} />
                         <Tooltip formatter={(v: any) => inr(v)} />
-                        <Bar dataKey="lead_value" name="Lead Value" fill="#0e7490" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="lead_value" name="Lead Value" fill="#0e7490" radius={[4, 4, 0, 0]}>
+                          {pctLabel('lead_value', lvSources.reduce((s: number, r: any) => s + (Number(r.lead_value) || 0), 0))}
+                        </Bar>
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
                 )}
               </div>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[480px] text-sm text-center">
+            <TableScroll minWidthClass="min-w-[480px]">
+              <table className="w-full text-sm text-center">
                 <thead><tr className="bg-graphite-100">
                   <th className="th text-center">Source</th>
                   <th className="th text-center">Leads</th>
@@ -5342,7 +5454,7 @@ export function Reports() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableScroll>
             <div>
               <h3 className="text-sm font-semibold text-graphite-700 mb-2">
                 {lvFilter.mode === 'week' ? 'Lead Value by Day' : 'Lead Value by Week'}
@@ -5350,20 +5462,22 @@ export function Reports() {
               {lvPeriod.length === 0 ? <EmptyState title="No dated leads in this range" /> : (
                 <div className="h-72">
                   <ResponsiveContainer>
-                    <BarChart data={lvPeriod} margin={{ top: 8, right: 8, left: 0, bottom: 40 }}>
+                    <BarChart data={lvPeriod} margin={{ top: 20, right: 8, left: 0, bottom: 40 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="label" interval={0} angle={-20} textAnchor="end" height={50} tick={{ fontSize: 9 }} />
+                      <XAxis dataKey="label" interval="preserveStartEnd" angle={-20} textAnchor="end" height={50} tick={{ fontSize: 11 }} />
                       <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `₹${Number(v).toLocaleString('en-IN', { notation: 'compact' })}`} />
                       <Tooltip formatter={(v: any) => inr(v)} />
-                      <Bar dataKey="lead_value" name="Lead Value" fill="#65A30D" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="lead_value" name="Lead Value" fill="#65A30D" radius={[4, 4, 0, 0]}>
+                        {pctLabel('lead_value', lvPeriod.reduce((s: number, r: any) => s + (Number(r.lead_value) || 0), 0))}
+                      </Bar>
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
               )}
             </div>
             {lvPeriod.length > 0 && (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[480px] text-sm text-center">
+              <TableScroll minWidthClass="min-w-[480px]">
+                <table className="w-full text-sm text-center">
                   <thead><tr className="bg-graphite-100">
                     <th className="th text-center">Period</th>
                     <th className="th text-center">Leads</th>
@@ -5379,7 +5493,7 @@ export function Reports() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>
@@ -5403,8 +5517,8 @@ export function Reports() {
                 <span><b>Quotations:</b> {quotationReport.totals?.count ?? 0}</span>
               </div>
             )}
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[1280px] text-sm text-center table-fixed">
+            <TableScroll minWidthClass="min-w-[1280px]">
+              <table className="w-full text-sm text-center table-fixed">
                 <colgroup>
                   <col className="w-[3.5%]" />
                   <col className="w-[15%]" />
@@ -5463,7 +5577,7 @@ export function Reports() {
               {quotationReport && !(quotationReport.rows || []).length && (
                 <EmptyState title="No saved quotations in this range" hint="Only Quotation sent leads with a saved quotation form (REF) appear here." />
               )}
-            </div>
+            </TableScroll>
           </div>
         </div>
       )}
@@ -5493,11 +5607,11 @@ export function Reports() {
                 <span><b>Effective To:</b> {details.effective_to || 'All time'}</span>
               </div>
             )}
-            <div className="overflow-x-auto">
+            <TableScroll minWidthClass="min-w-[900px]">
               <table className="w-full table-fixed text-xs text-center">
                 <thead>
                   <tr className="bg-[#1e3a5f] text-white">
-                    <th className="th !text-white !bg-transparent !text-center">Lead Source</th>
+                    <th className="th !text-white !text-center sticky left-0 z-10 bg-[#1e3a5f]">Lead Source</th>
                     <th className="th !text-white !bg-transparent !text-center">Total Leads</th>
                     <th className="th !text-white !bg-transparent !text-right">{moneyHeader('Total Lead Value')}</th>
                     <th className="th !text-white !bg-transparent !text-center">In Followup</th>
@@ -5511,7 +5625,7 @@ export function Reports() {
                 <tbody>
                   {(details?.rows || []).map((r: any, i: number) => (
                     <tr key={r.source} className={i % 2 ? 'bg-sky-50/70' : 'bg-white'}>
-                      <td className="td font-medium text-center">{r.source}</td>
+                      <td className={`td sticky left-0 z-10 font-medium text-center ${i % 2 ? 'bg-sky-50' : 'bg-white'}`}>{r.source}</td>
                       <td className="td font-bold text-center">{r.total}</td>
                       <td className="td !text-right tabular-nums">{moneyCell(r.lead_value)}</td>
                       <td className="td text-center">{r.in_followup}</td>
@@ -5524,7 +5638,7 @@ export function Reports() {
                   ))}
                   {details?.totals && (
                     <tr className="bg-graphite-100 font-bold">
-                      <td className="td text-center">TOTAL</td>
+                      <td className="td text-center sticky left-0 z-10 bg-graphite-100">TOTAL</td>
                       <td className="td text-center">{details.totals.total}</td>
                       <td className="td !text-right tabular-nums">{moneyCell(details.totals.lead_value)}</td>
                       <td className="td text-center">{details.totals.in_followup}</td>
@@ -5538,18 +5652,20 @@ export function Reports() {
                 </tbody>
               </table>
               {!details && !sourceBusy && <EmptyState title="Apply a date range to load the report" />}
-            </div>
+            </TableScroll>
             <div>
               <h3 className="text-sm font-semibold text-graphite-700 mb-2">Leads by Source</h3>
               {!(details?.rows || []).some((r: any) => r.total > 0) ? <EmptyState title="No source data to chart" /> : (
                 <div className="h-80">
                   <ResponsiveContainer>
-                    <BarChart data={(details?.rows || []).filter((r: any) => r.total > 0)} margin={{ top: 8, right: 8, left: 0, bottom: 48 }}>
+                    <BarChart data={(details?.rows || []).filter((r: any) => r.total > 0)} margin={{ top: 22, right: 8, left: 0, bottom: 48 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="source" interval={0} angle={-20} textAnchor="end" height={56} tick={{ fontSize: 10 }} />
+                      <XAxis dataKey="source" interval="preserveStartEnd" angle={-20} textAnchor="end" height={56} tick={{ fontSize: 10 }} />
                       <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                       <Tooltip /><Legend />
-                      <Bar dataKey="total" fill="#1e3a5f" name="Total Leads" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="total" fill="#1e3a5f" name="Total Leads" radius={[4, 4, 0, 0]}>
+                        {pctLabel('total', (details?.rows || []).reduce((s: number, r: any) => s + (Number(r.total) || 0), 0), 10)}
+                      </Bar>
                       <Bar dataKey="in_followup" fill={PROGRESS_HEX['In Followup']} name="In Followup" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="meeting" fill={PROGRESS_HEX.Meeting} name="Meeting" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="site_visit" fill={PROGRESS_HEX['Site Visit']} name="Site Visit" radius={[4, 4, 0, 0]} />
@@ -5577,18 +5693,18 @@ export function Reports() {
                 () => downloadPdf('product', productFilter, setProductErr),
               )}
               {productErr && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{productErr}</div>}
-              <div className="overflow-x-auto">
+              <TableScroll minWidthClass="min-w-[900px]">
                 <table className="w-full table-fixed text-xs text-center">
                   <thead><tr className="bg-[#0f766e] text-white">
-                    {['Product', 'Total Leads', 'Total Lead Value', 'In Followup', 'Meeting', 'Site Visit', 'Quotation sent', 'Converted', 'Not Interested'].map((header) => {
+                    {['Product', 'Total Leads', 'Total Lead Value', 'In Followup', 'Meeting', 'Site Visit', 'Quotation sent', 'Converted', 'Not Interested'].map((header, idx) => {
                       const money = header === 'Total Lead Value';
-                      return <th key={header} className={`th !text-white !bg-transparent ${money ? '!text-right' : '!text-center'}`}>{money ? moneyHeader(header) : header}</th>;
+                      return <th key={header} className={`th !text-white ${idx === 0 ? 'sticky left-0 z-10 bg-[#0f766e]' : '!bg-transparent'} ${money ? '!text-right' : '!text-center'}`}>{money ? moneyHeader(header) : header}</th>;
                     })}
                   </tr></thead>
                   <tbody>
                     {(productDetails?.rows || []).map((row: any, i: number) => (
                       <tr key={row.product} className={i % 2 ? 'bg-teal-50/70' : 'bg-white'}>
-                        <td className="td font-medium text-center">{row.product}</td>
+                        <td className={`td sticky left-0 z-10 font-medium text-center ${i % 2 ? 'bg-teal-50' : 'bg-white'}`}>{row.product}</td>
                         <td className="td font-bold text-center">{row.total}</td>
                         <td className="td !text-right tabular-nums">{moneyCell(row.lead_value)}</td>
                         <td className="td text-center">{row.in_followup}</td>
@@ -5601,7 +5717,7 @@ export function Reports() {
                     ))}
                     {productDetails?.totals && (
                       <tr className="bg-graphite-100 font-bold">
-                        <td className="td text-center">TOTAL</td>
+                        <td className="td text-center sticky left-0 z-10 bg-graphite-100">TOTAL</td>
                         <td className="td text-center">{productDetails.totals.total}</td>
                         <td className="td !text-right tabular-nums">{moneyCell(productDetails.totals.lead_value)}</td>
                         <td className="td text-center">{productDetails.totals.in_followup}</td>
@@ -5614,7 +5730,8 @@ export function Reports() {
                     )}
                   </tbody>
                 </table>
-              </div>
+                {!productDetails && !productBusy && <EmptyState title="Apply a date range to load the report" />}
+              </TableScroll>
             </div>
           </div>
           <BarCard
@@ -5649,18 +5766,18 @@ export function Reports() {
                 </button>
               </div>
               {categoryErr && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{categoryErr}</div>}
-              <div className="overflow-x-auto">
+              <TableScroll minWidthClass="min-w-[900px]">
                 <table className="w-full table-fixed text-xs text-center">
                   <thead><tr className="bg-[#0e7490] text-white">
-                    {['Category', 'Total Leads', 'Total Lead Value', 'In Followup', 'Meeting', 'Site Visit', 'Quotation sent', 'Converted', 'Not Interested'].map((header) => {
+                    {['Category', 'Total Leads', 'Total Lead Value', 'In Followup', 'Meeting', 'Site Visit', 'Quotation sent', 'Converted', 'Not Interested'].map((header, idx) => {
                       const money = header === 'Total Lead Value';
-                      return <th key={header} className={`th !text-white !bg-transparent ${money ? '!text-right' : '!text-center'}`}>{money ? moneyHeader(header) : header}</th>;
+                      return <th key={header} className={`th !text-white ${idx === 0 ? 'sticky left-0 z-10 bg-[#0e7490]' : '!bg-transparent'} ${money ? '!text-right' : '!text-center'}`}>{money ? moneyHeader(header) : header}</th>;
                     })}
                   </tr></thead>
                   <tbody>
                     {(categoryDetails?.rows || []).map((row: any, i: number) => (
                       <tr key={row.category} className={i % 2 ? 'bg-cyan-50/70' : 'bg-white'}>
-                        <td className="td font-medium text-center">{row.category}</td>
+                        <td className={`td sticky left-0 z-10 font-medium text-center ${i % 2 ? 'bg-cyan-50' : 'bg-white'}`}>{row.category}</td>
                         <td className="td font-bold text-center">{row.total}</td>
                         <td className="td !text-right tabular-nums">{moneyCell(row.lead_value)}</td>
                         <td className="td text-center">{row.in_followup}</td>
@@ -5673,7 +5790,7 @@ export function Reports() {
                     ))}
                     {categoryDetails?.totals && (
                       <tr className="bg-graphite-100 font-bold">
-                        <td className="td text-center">TOTAL</td>
+                        <td className="td text-center sticky left-0 z-10 bg-graphite-100">TOTAL</td>
                         <td className="td text-center">{categoryDetails.totals.total}</td>
                         <td className="td !text-right tabular-nums">{moneyCell(categoryDetails.totals.lead_value)}</td>
                         <td className="td text-center">{categoryDetails.totals.in_followup}</td>
@@ -5686,7 +5803,8 @@ export function Reports() {
                     )}
                   </tbody>
                 </table>
-              </div>
+                {!categoryDetails && !categoryBusy && <EmptyState title="Apply a date range to load the report" />}
+              </TableScroll>
             </div>
           </div>
           <BarCard
@@ -5701,11 +5819,11 @@ export function Reports() {
 
       {activeReport === 'employee' && (
         <div className="card overflow-hidden">
-          <div className="bg-[#334155] text-white px-5 py-3 font-semibold tracking-wide flex items-center justify-between gap-3">
-            <span>EMPLOYEE WORKLOAD REPORT</span>
+          <div className="bg-[#334155] text-white px-4 sm:px-5 py-3 font-semibold tracking-wide flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 break-words">EMPLOYEE WORKLOAD REPORT</span>
             <button
               type="button"
-              className="btn-secondary !px-3 !py-1 text-xs"
+              className="btn-secondary !px-3"
               disabled={empBusy}
               onClick={() => void loadEmployees()}
             >
@@ -5740,21 +5858,11 @@ export function Reports() {
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-indigo-50/80 border border-indigo-200 rounded-xl p-4">
               <div>
                 <label className="text-xs font-medium text-graphite-600">From Month</label>
-                <input
-                  type="month"
-                  className="input mt-1"
-                  value={monthlyFilter.fromMonth}
-                  onChange={(e) => setMonthlyFilter((cur) => ({ ...cur, fromMonth: e.target.value }))}
-                />
+                <MonthPicker value={monthlyFilter.fromMonth} onChange={(v) => setMonthlyFilter((cur) => ({ ...cur, fromMonth: v }))} />
               </div>
               <div>
                 <label className="text-xs font-medium text-graphite-600">To Month</label>
-                <input
-                  type="month"
-                  className="input mt-1"
-                  value={monthlyFilter.toMonth}
-                  onChange={(e) => setMonthlyFilter((cur) => ({ ...cur, toMonth: e.target.value }))}
-                />
+                <MonthPicker value={monthlyFilter.toMonth} onChange={(v) => setMonthlyFilter((cur) => ({ ...cur, toMonth: v }))} />
               </div>
               <div className="flex flex-wrap items-end gap-2 lg:col-span-2">
                 <button type="button" className="btn-primary" disabled={monthlyBusy} onClick={() => void loadMonthly(monthlyFilter)}>
@@ -5785,12 +5893,14 @@ export function Reports() {
               <>
                 <div className="h-80">
                   <ResponsiveContainer>
-                    <BarChart data={monthlyRows}>
+                    <BarChart data={monthlyRows} margin={{ top: 22, right: 8, left: 0, bottom: 8 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                       <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                       <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
                       <Tooltip /><Legend />
-                      <Bar dataKey="leads" fill="#1e3a5f" name="Total Leads" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="leads" fill="#1e3a5f" name="Total Leads" radius={[4, 4, 0, 0]}>
+                        {pctLabel('leads', monthlyRows.reduce((s: number, r: any) => s + (Number(r.leads) || 0), 0), 10)}
+                      </Bar>
                       <Bar dataKey="in_followup" fill={PROGRESS_HEX['In Followup']} name="In Followup" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="meeting" fill={PROGRESS_HEX.Meeting} name="Meeting" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="site_visit" fill={PROGRESS_HEX['Site Visit']} name="Site Visit" radius={[4, 4, 0, 0]} />
@@ -5799,20 +5909,20 @@ export function Reports() {
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
-                <div className="overflow-x-auto">
+                <TableScroll minWidthClass="min-w-[1000px]">
                   <table className="w-full table-fixed text-xs text-center">
                     <thead>
                       <tr className="bg-[#4338ca] text-white">
-                        {['Month', 'Total Leads', 'Total Lead Value', 'In Followup', 'Meeting', 'Site Visit', 'Quotation sent', 'Not Interested', 'Sources', 'Products'].map((h) => {
+                        {['Month', 'Total Leads', 'Total Lead Value', 'In Followup', 'Meeting', 'Site Visit', 'Quotation sent', 'Not Interested', 'Sources', 'Products'].map((h, idx) => {
                           const money = h === 'Total Lead Value';
-                          return <th key={h} className={`th !text-white !bg-transparent ${money ? '!text-right' : '!text-center'}`}>{money ? moneyHeader(h) : h}</th>;
+                          return <th key={h} className={`th !text-white ${idx === 0 ? 'sticky left-0 z-10 bg-[#4338ca]' : '!bg-transparent'} ${money ? '!text-right' : '!text-center'}`}>{money ? moneyHeader(h) : h}</th>;
                         })}
                       </tr>
                     </thead>
                     <tbody>
                       {monthlyRows.map((row: any, i: number) => (
                         <tr key={row.month_key || row.month} className={i % 2 ? 'bg-indigo-50/60' : 'bg-white'}>
-                          <td className="td font-medium text-center">{row.month}</td>
+                          <td className={`td sticky left-0 z-10 font-medium text-center ${i % 2 ? 'bg-indigo-50' : 'bg-white'}`}>{row.month}</td>
                           <td className="td font-bold text-center">{row.leads}</td>
                           <td className="td !text-right whitespace-nowrap tabular-nums">{moneyCell(row.lead_value)}</td>
                           <td className="td text-center">{row.in_followup}</td>
@@ -5826,7 +5936,7 @@ export function Reports() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
               </>
             )}
           </div>
@@ -5864,7 +5974,7 @@ export function Reports() {
                 </div>
                 <button
                   type="button"
-                  className="btn-secondary !px-3 !py-1 text-xs"
+                  className="btn-secondary !px-3 text-sm"
                   disabled={detailedBusy}
                   onClick={() => setDetailedLeadFilters(emptyLeadFilters())}
                 >
@@ -5873,13 +5983,13 @@ export function Reports() {
               </div>
               <div className="grid grid-cols-1 gap-2 sm:gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 <input
-                  className="input min-w-0 min-h-[44px] text-base sm:text-sm"
+                  className="input min-w-0 min-h-[44px] text-base"
                   placeholder="🔍 Search name, phone, enquiry, city…"
                   value={detailedLeadFilters.search}
                   onChange={(e) => setDetailedLeadFilters({ ...detailedLeadFilters, search: e.target.value })}
                 />
                 <select
-                  className="input min-w-0 min-h-[44px] text-base sm:text-sm"
+                  className="input min-w-0 min-h-[44px] text-base"
                   value={detailedLeadFilters.customer_review}
                   onChange={(e) => setDetailedLeadFilters({ ...detailedLeadFilters, customer_review: e.target.value })}
                 >
@@ -5887,7 +5997,7 @@ export function Reports() {
                   {REVIEW_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
                 </select>
                 <select
-                  className="input min-w-0 min-h-[44px] text-base sm:text-sm"
+                  className="input min-w-0 min-h-[44px] text-base"
                   value={detailedLeadFilters.status}
                   onChange={(e) => setDetailedLeadFilters({ ...detailedLeadFilters, status: e.target.value })}
                 >
@@ -5897,7 +6007,7 @@ export function Reports() {
                   ))}
                 </select>
                 <select
-                  className="input min-w-0 min-h-[44px] text-base sm:text-sm"
+                  className="input min-w-0 min-h-[44px] text-base"
                   value={detailedLeadFilters.source}
                   onChange={(e) => setDetailedLeadFilters({ ...detailedLeadFilters, source: e.target.value })}
                 >
@@ -5905,7 +6015,7 @@ export function Reports() {
                   {masters?.sources?.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select>
                 <select
-                  className="input min-w-0 min-h-[44px] text-base sm:text-sm"
+                  className="input min-w-0 min-h-[44px] text-base"
                   value={detailedLeadFilters.sla}
                   onChange={(e) => setDetailedLeadFilters({ ...detailedLeadFilters, sla: e.target.value })}
                 >
@@ -5915,7 +6025,7 @@ export function Reports() {
                   <option value="NOT_INTERESTED">Not Interested</option>
                 </select>
                 <select
-                  className="input min-w-0 min-h-[44px] text-base sm:text-sm"
+                  className="input min-w-0 min-h-[44px] text-base"
                   value={detailedLeadFilters.starred}
                   onChange={(e) => setDetailedLeadFilters({ ...detailedLeadFilters, starred: e.target.value })}
                 >
@@ -5923,7 +6033,7 @@ export function Reports() {
                   <option value="1">★ Starred only</option>
                 </select>
                 <select
-                  className="input min-w-0 min-h-[44px] text-base sm:text-sm"
+                  className="input min-w-0 min-h-[44px] text-base"
                   value={detailedLeadFilters.sort}
                   onChange={(e) => setDetailedLeadFilters({ ...detailedLeadFilters, sort: e.target.value })}
                 >
@@ -5956,10 +6066,7 @@ export function Reports() {
             {detailedBusy && !detailedReport ? <Spinner /> : !(detailedReport?.rows || []).length ? (
               <EmptyState title="No leads in this range" hint="Pick Weekly, Monthly, or a custom date range and Apply." />
             ) : (
-              <div
-                ref={detailedTableScroll.ref}
-                className={`overflow-x-auto drag-scroll ${detailedTableScroll.dragging ? 'is-dragging' : ''}`}
-              >
+              <TableScroll minWidthClass="min-w-[1800px]">
                 <table className="text-sm border-collapse table-auto">
                   <thead>
                     <tr className="bg-[#0f172a] text-white">
@@ -5981,8 +6088,8 @@ export function Reports() {
                         { label: 'Employee', cls: '!text-center' },
                         { label: moneyHeader('Lead Value'), cls: '!text-right' },
                         { label: moneyHeader('Quotation'), cls: '!text-right' },
-                      ].map((h) => (
-                        <th key={h.label} className={`th !text-white !bg-transparent !px-3 !py-2.5 whitespace-nowrap align-bottom ${h.cls}`}>{h.label}</th>
+                      ].map((h, idx) => (
+                        <th key={h.label} className={`th !text-white !px-3 !py-2.5 whitespace-nowrap align-bottom ${idx === 0 ? 'sticky left-0 z-10 bg-[#0f172a]' : '!bg-transparent'} ${h.cls}`}>{h.label}</th>
                       ))}
                     </tr>
                   </thead>
@@ -6008,20 +6115,20 @@ export function Reports() {
                         : historyLines(row.remarks);
                       const steps = Math.max(progressLines.length, categoryLines.length, remarkLines.length, 1);
                       const step = (lines: string[], index: number) => (
-                        <div key={index} className="h-6 leading-6 whitespace-nowrap">
+                        <div key={index} className="h-6 leading-6 max-w-[260px] truncate" title={lines[index] || ''}>
                           {lines[index] || (index === 0 && !lines.length ? '—' : '\u00a0')}
                         </div>
                       );
-                      const cell = 'td !px-3 !py-2 align-top whitespace-nowrap';
+                      const cell = 'td !px-3 !py-2 align-top break-words';
                       return (
                         <tr key={`${row.enquiry_number}-${i}`} className={i % 2 ? 'bg-slate-50' : 'bg-white'}>
-                          <td className={`${cell} !text-center font-medium`}>{row.enquiry_number}</td>
-                          <td className={`${cell} !text-center`}>{row.enquiry_date}</td>
+                          <td className={`${cell} sticky left-0 z-10 !text-center font-medium whitespace-nowrap ${i % 2 ? 'bg-slate-50' : 'bg-white'}`}>{row.enquiry_number}</td>
+                          <td className={`${cell} !text-center whitespace-nowrap`}>{row.enquiry_date}</td>
                           <td className={`${cell} !text-left`}>{row.customer_name}</td>
                           <td className={`${cell} !text-left`}>{row.company_name}</td>
                           <td className={`${cell} !text-left`}>{row.email}</td>
                           <td className={`${cell} !text-center`}>{row.city}</td>
-                          <td className={`${cell} !text-center`}>{row.contact_number}</td>
+                          <td className={`${cell} !text-center whitespace-nowrap`}>{row.contact_number}</td>
                           <td className={`${cell} !text-center`}>{row.cars}</td>
                           <td className={`${cell} !text-left`}>{row.product}</td>
                           <td className={`${cell} !text-center`}>{row.source}</td>
@@ -6030,14 +6137,14 @@ export function Reports() {
                           <td className={`${cell} !text-left`}>{Array.from({ length: steps }, (_, index) => step(categoryLines, index))}</td>
                           <td className={`${cell} !text-left`}>{Array.from({ length: steps }, (_, index) => step(remarkLines, index))}</td>
                           <td className={`${cell} !text-center capitalize`}>{row.employee}</td>
-                          <td className={`${cell} !text-right !tabular-nums font-semibold`}>{moneyCell(row.lead_value)}</td>
-                          <td className={`${cell} !text-right !tabular-nums`}>{moneyCell(row.quotation_value)}</td>
+                          <td className={`${cell} !text-right !tabular-nums font-semibold whitespace-nowrap`}>{moneyCell(row.lead_value)}</td>
+                          <td className={`${cell} !text-right !tabular-nums whitespace-nowrap`}>{moneyCell(row.quotation_value)}</td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>
@@ -6190,11 +6297,11 @@ export function EmployeesPage() {
         {items.length === 0 ? (
           <EmptyState title="No employees yet" hint="Create the first employee above." />
         ) : (
-          <div className="overflow-x-auto -mx-5 px-5">
-            <table className="w-full min-w-[640px]">
+          <TableScroll minWidthClass="min-w-[640px]">
+            <table className="w-full">
               <thead className="bg-graphite-50">
                 <tr>
-                  <th className="th">Name</th>
+                  <th className="th sticky left-0 z-10 bg-graphite-50">Name</th>
                   <th className="th">Email</th>
                   <th className="th">Phone</th>
                   <th className="th">Status</th>
@@ -6204,8 +6311,8 @@ export function EmployeesPage() {
               <tbody>
                 {items.map((emp) => (
                   <tr key={emp.id} className="hover:bg-graphite-50">
-                    <td className="td font-medium"><button type="button" className="text-brand-700 hover:underline font-semibold" onClick={() => viewEmployeeLeads(emp)}>{emp.name}</button></td>
-                    <td className="td">{emp.email}</td>
+                    <td className="td sticky left-0 z-10 bg-white font-medium"><button type="button" className="tap-target text-brand-700 hover:underline font-semibold" onClick={() => viewEmployeeLeads(emp)}>{emp.name}</button></td>
+                    <td className="td break-all [overflow-wrap:anywhere]">{emp.email}</td>
                     <td className="td">{emp.phone || '—'}</td>
                     <td className="td">
                       <span className={`text-xs font-medium ${emp.is_active ? 'text-[#2F9E44]' : 'text-graphite-400'}`}>
@@ -6213,10 +6320,10 @@ export function EmployeesPage() {
                       </span>
                     </td>
                     <td className="td text-right space-x-2 whitespace-nowrap">
-                      <button type="button" className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => { setResetId(emp.id); setResetPw(''); setError(''); setOk(''); }}>
+                      <button type="button" className="btn-secondary !px-2.5 text-sm" onClick={() => { setResetId(emp.id); setResetPw(''); setError(''); setOk(''); }}>
                         Reset password
                       </button>
-                      <button type="button" className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => toggleActive(emp)}>
+                      <button type="button" className="btn-secondary !px-2.5 text-sm" onClick={() => toggleActive(emp)}>
                         {emp.is_active ? 'Deactivate' : 'Activate'}
                       </button>
                     </td>
@@ -6224,12 +6331,12 @@ export function EmployeesPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
         )}
       </Card>
       {selectedEmployee && (
         <Card title={`${selectedEmployee.name} — Assigned leads (${employeeLeadsTotal})`} action={
-          <button type="button" className="btn-secondary !px-3 !py-1 text-xs" onClick={() => setSelectedEmployee(null)}>Close</button>
+          <button type="button" className="btn-secondary !px-3 text-sm" onClick={() => setSelectedEmployee(null)}>Close</button>
         }>
           {loadingEmployeeLeads ? <Spinner /> : employeeLeads.length === 0 ? <EmptyState title="No leads assigned" /> : (
             <>
@@ -6276,16 +6383,16 @@ export function EmployeesPage() {
                   </div>
                 </div>
               </div>
-              <div className="overflow-x-auto -mx-5 px-5">
-                <table className="w-full min-w-[1280px]">
+              <TableScroll minWidthClass="min-w-[1280px]">
+                <table className="w-full">
                   <thead className="bg-graphite-50"><tr>
-                    <th className="th">Enquiry</th><th className="th">Customer</th><th className="th">Contact / Email</th><th className="th text-center">Cars</th><th className="th">City</th><th className="th">Source</th><th className="th">Product</th>
+                    <th className="th sticky left-0 z-10 bg-graphite-50">Enquiry</th><th className="th">Customer</th><th className="th">Contact / Email</th><th className="th text-center">Cars</th><th className="th">City</th><th className="th">Source</th><th className="th">Product</th>
                     <th className="th text-right">{moneyHeader('Lead Value')}</th>
                     <th className="th">Status</th><th className="th">Remarks</th><th className="th">Category</th><th className="th">Work action</th><th className="th text-right">{moneyHeader('Quotation value')}</th><th className="th">Completion</th>
                   </tr></thead>
                   <tbody>{employeeLeads.map((lead) => (
                     <tr key={lead.id} className={lead.sla_state === 'COMPLETED' ? 'bg-emerald-50/80' : 'hover:bg-graphite-50'}>
-                      <td className="td font-semibold"><Link className="text-brand-700" to={`/leads/${lead.id}`}>{lead.enquiry_number}</Link></td>
+                      <td className="td sticky left-0 z-10 bg-white font-semibold"><Link className="text-brand-700" to={`/leads/${lead.id}`}>{lead.enquiry_number}</Link></td>
                       <td className="td">{lead.customer_name || '—'}</td>
                       <td className="td">
                         <div>{lead.contact_number || '—'}</div>
@@ -6302,24 +6409,26 @@ export function EmployeesPage() {
                     </tr>
                   ))}</tbody>
                 </table>
-              </div>
+              </TableScroll>
             </>
           )}
         </Card>
       )}
-      {resetId && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => setResetId(null)}>
-          <div className="card p-6 w-full max-w-sm space-y-3" onClick={(e) => e.stopPropagation()}>
-            <h3 className="font-semibold text-graphite-900">Assign new password</h3>
-            <p className="text-sm text-graphite-500">Set a temporary password and share it with the employee.</p>
-            <input className="input" type="password" minLength={6} placeholder="New password (min 6)" value={resetPw} onChange={(e) => setResetPw(e.target.value)} />
-            <div className="flex gap-2 justify-end">
-              <button type="button" className="btn-secondary" onClick={() => setResetId(null)}>Cancel</button>
-              <button type="button" className="btn-primary" onClick={resetPassword}>Save password</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <Modal
+        open={!!resetId}
+        onClose={() => { setResetId(null); setResetPw(''); }}
+        title="Assign new password"
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => { setResetId(null); setResetPw(''); }}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={resetPassword}>Save password</button>
+          </>
+        }
+      >
+        <p className="text-sm text-graphite-500 mb-3">Set a temporary password and share it with the employee.</p>
+        <input className="input" type="password" minLength={6} placeholder="New password (min 6)" value={resetPw} onChange={(e) => setResetPw(e.target.value)} />
+      </Modal>
     </div>
   );
 }
@@ -6372,7 +6481,7 @@ export function ReassignmentsPage() {
           <button
             key={s}
             type="button"
-            className={`px-3 py-1.5 rounded-lg text-sm ${filter === s ? 'bg-brand-100 text-brand-900 font-semibold' : 'bg-graphite-100 text-graphite-600'}`}
+            className={`min-h-[44px] px-3 rounded-lg text-sm ${filter === s ? 'bg-brand-100 text-brand-900 font-semibold' : 'bg-graphite-100 text-graphite-600'}`}
             onClick={() => setFilter(s)}
           >
             {s.charAt(0) + s.slice(1).toLowerCase()}
@@ -6386,23 +6495,23 @@ export function ReassignmentsPage() {
         : items.map((r) => (
           <div key={r.id} className="card p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="font-semibold text-graphite-900">
+              <div className="min-w-0 break-words">
+                <div className="font-semibold text-graphite-900 break-words">
                   <Link className="text-brand-700 hover:underline" to={`/leads/${r.lead_id}`}>{r.enquiry_number}</Link>
                   {' · '}{r.customer_name || '—'}
                 </div>
-                <div className="text-sm text-graphite-600 mt-0.5">
+                <div className="text-sm text-graphite-600 mt-0.5 break-words">
                   Requested by <b>{r.requested_by_name}</b>
                   {r.created_at ? ` · ${fmtDT(r.created_at)}` : ''}
                 </div>
-                <p className="text-sm mt-2 whitespace-pre-wrap">{r.reason || '—'}</p>
+                <p className="text-sm mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{r.reason || '—'}</p>
               </div>
               <span className="text-xs font-semibold uppercase tracking-wide text-graphite-600 bg-graphite-100 px-2 py-1 rounded">{r.status}</span>
             </div>
             {r.status === 'PENDING' && (
               <div className="border-t border-graphite-100 pt-3 space-y-2">
                 <input
-                  className="input text-sm"
+                  className="input"
                   placeholder="Optional note to employee"
                   value={note[r.id] || ''}
                   onChange={(e) => setNote((cur) => ({ ...cur, [r.id]: e.target.value }))}
@@ -6467,9 +6576,9 @@ export function NotificationsPage() {
       : items.length === 0 ? <div className="card"><EmptyState title="All caught up" hint="No notifications." /></div> : items.map((n) => (
         <div key={n.id} className={`card p-4 flex gap-3 ${n.is_read ? 'opacity-80' : ''}`}>
           <div className="w-9 h-9 rounded-lg bg-red-100 text-red-600 flex items-center justify-center shrink-0">⚠</div>
-          <div>
-            <div className="font-semibold text-sm">{String(n.title || '').replace(/\bSLAs?\b/gi, 'Overdue')}</div>
-            <div className="text-sm text-graphite-600 mt-0.5">{String(n.body || '').replace(/\bSLAs?\b/gi, 'overdue')}</div>
+          <div className="min-w-0 break-words">
+            <div className="font-semibold text-sm break-words">{String(n.title || '').replace(/\bSLAs?\b/gi, 'Overdue')}</div>
+            <div className="text-sm text-graphite-600 mt-0.5 break-all [overflow-wrap:anywhere]">{String(n.body || '').replace(/\bSLAs?\b/gi, 'overdue')}</div>
             <div className="flex flex-wrap gap-3 mt-1 text-xs">
               {n.created_at && <span className="text-graphite-400">{fmtDT(n.created_at, 19)}</span>}
               {n.lead_id && <Link className="text-brand-700 underline" to={`/leads/${n.lead_id}`}>Open lead</Link>}

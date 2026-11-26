@@ -17,50 +17,86 @@
 }
 
 @layer base {
+  html { overscroll-behavior: none; }
+  html, body, #root { height: 100%; }
   body {
     @apply bg-graphite-50 text-graphite-900 antialiased;
   }
 }
 
 @layer components {
+  /* 16px everywhere: prevents iOS Safari zoom-on-focus, including touch tablets. */
   .input {
-    @apply border border-graphite-300 rounded-lg px-3 py-2 text-[16px] sm:text-sm w-full focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-brand-500 bg-white text-graphite-900;
+    @apply border border-graphite-300 rounded-lg px-3 py-2 text-base w-full min-h-[44px] focus:outline-none focus:ring-2 focus:ring-brand-400 focus:border-brand-500 bg-white text-graphite-900;
   }
   .btn-primary {
-    @apply bg-brand-400 hover:bg-brand-500 active:bg-brand-600 text-signalink font-semibold px-4 py-2.5 sm:py-2 rounded-lg text-sm transition-colors disabled:opacity-50 disabled:bg-graphite-200 disabled:text-graphite-400 min-h-[44px] sm:min-h-0;
+    @apply bg-brand-400 hover:bg-brand-500 active:bg-brand-600 text-signalink font-semibold px-4 py-2.5 rounded-lg text-sm transition-colors disabled:opacity-50 disabled:bg-graphite-200 disabled:text-graphite-400 min-h-[44px];
   }
   .btn-secondary {
-    @apply bg-white border border-graphite-300 hover:bg-graphite-100 text-graphite-700 font-medium px-4 py-2.5 sm:py-2 rounded-lg text-sm transition-colors min-h-[44px] sm:min-h-0;
+    @apply bg-white border border-graphite-300 hover:bg-graphite-100 text-graphite-700 font-medium px-4 py-2.5 rounded-lg text-sm transition-colors min-h-[44px];
   }
   .btn-danger {
-    @apply bg-[#E03131] hover:bg-[#C92A2A] text-white font-medium px-4 py-2 rounded-lg text-sm transition-colors;
+    @apply bg-[#E03131] hover:bg-[#C92A2A] text-white font-medium px-4 py-2.5 rounded-lg text-sm transition-colors min-h-[44px];
   }
   .card {
     @apply bg-white rounded-xl shadow-card border border-graphite-200;
   }
   .th {
-    @apply text-left text-xs font-semibold uppercase tracking-wider text-graphite-500 px-4 py-3;
+    @apply text-left text-xs font-semibold uppercase tracking-wider text-graphite-500 px-3 sm:px-4 py-3 break-words;
   }
   .td {
-    @apply px-4 py-3 text-sm border-t border-graphite-200;
+    @apply px-3 sm:px-4 py-3 text-sm border-t border-graphite-200 break-words;
   }
 }
 
-/* slim scrollbars for sidebar / tables */
-*::-webkit-scrollbar { width: 8px; height: 8px; }
-*::-webkit-scrollbar-thumb { @apply bg-graphite-300 rounded-full; }
+@layer utilities {
+  /* Use on any icon-only or compact control that must stay finger-friendly. */
+  .tap-target {
+    @apply inline-flex items-center justify-center min-w-[44px] min-h-[44px];
+  }
+  /* Adds the iPhone home-indicator inset without eating normal padding. */
+  .safe-bottom {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+}
 
-/* grab-and-move horizontal scroll for wide tables */
+/* slim scrollbars, scoped to containers that opt in */
+.scroll-thin { scrollbar-width: thin; }
+.scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb { @apply bg-graphite-300 rounded-full; }
+
+/* nav strip and other chrome scrollers hide the bar */
+.no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* grab-and-move horizontal scroll for wide tables; touch scrolls natively.
+   Only X is contained: Y must chain to <main>, the page's vertical scroller. */
 .drag-scroll {
-  cursor: grab;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
 }
-.drag-scroll.is-dragging { cursor: grabbing; user-select: none; }
+@media (hover: hover) {
+  .drag-scroll { cursor: grab; }
+  .drag-scroll.is-dragging { cursor: grabbing; user-select: none; }
+}
 
-/* dashboard + analytics tables: never squeeze 9 columns into a phone */
-.table-scroll-hint { position: relative; }
+/* Wide-table affordance: shown on touch devices only, where there is no hover cursor. */
+.table-scroll-hint { display: none; }
+@media (hover: none) {
+  .table-scroll-hint {
+    display: block;
+    @apply text-[11px] font-medium text-graphite-500 px-3 py-1.5;
+  }
+  /* On touch the swipe hint replaces the scrollbar. */
+  .scroll-thin { scrollbar-width: none; -ms-overflow-style: none; }
+  .scroll-thin::-webkit-scrollbar { display: none; }
+  /* The quotation print-sheet uses small type by design; on touch screens
+     every editable field still needs 16px or iOS Safari zooms on focus. */
+  .quote-sheet input, .quote-sheet textarea { font-size: 16px !important; }
+}
+
+/* dashboard + analytics charts: never force a minimum that breaks flex shrink */
 .recharts-wrapper { min-height: 0; }
 .recharts-responsive-container { min-height: 0; min-width: 0; }
 
