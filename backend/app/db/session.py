@@ -1,7 +1,7 @@
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, TimeoutError as SATimeoutError
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
 from app.core.config import settings
@@ -14,18 +14,31 @@ engine = create_engine(
     pool_pre_ping=True,
     poolclass=QueuePool,
     pool_recycle=180,
-    pool_size=3,
-    max_overflow=2,
+    pool_size=max(1, settings.DB_POOL_SIZE),
+    max_overflow=max(0, settings.DB_MAX_OVERFLOW),
     pool_timeout=30,
     connect_args={
         "connect_timeout": 10,
+        "options": f"-c statement_timeout={max(1000, settings.DB_STATEMENT_TIMEOUT_MS)}",
         "keepalives": 1,
         "keepalives_idle": 30,
         "keepalives_interval": 10,
         "keepalives_count": 3,
     },
 )
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+class _AppSession(Session):
+    """Invalidate short-lived aggregate caches after every committed write."""
+
+    def commit(self) -> None:
+        super().commit()
+        try:
+            from app.services.ttl_cache import invalidate_all
+            invalidate_all()
+        except Exception:
+            pass
+
+
+SessionLocal = sessionmaker(bind=engine, class_=_AppSession, autoflush=False, autocommit=False)
 
 
 def _db_down(exc: BaseException) -> HTTPException:

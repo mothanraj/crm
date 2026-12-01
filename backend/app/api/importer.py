@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 
 import openpyxl
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -149,21 +149,38 @@ def _norm_source(db: Session, raw: str) -> LeadSource | None:
     return db.query(LeadSource).filter(func.lower(LeadSource.name) == "others").first()
 
 
-def _norm_product(db: Session, raw: str) -> Product | None:
+def _preload_product_indexes(db: Session):
+    """Load product/alias lookups once per import instead of 3 queries per row."""
+    products = db.query(Product).filter(Product.is_active.is_(True)).all()
+    return (
+        {p.name.lower(): p for p in products},
+        {p.id: p for p in products},
+        {a.alias.lower(): a for a in db.query(ProductAlias).all()},
+    )
+
+
+def _norm_product(db: Session, raw: str, *, index=None) -> Product | None:
     if not raw or not str(raw).strip():
         return None
     k = norm_key(str(raw))
     canon = PRODUCT_ALIASES.get(k, str(raw).strip())
-    p = db.query(Product).filter(
-        func.lower(Product.name) == canon.lower(), Product.is_active.is_(True),
-    ).first()
+    if index is None:
+        p = db.query(Product).filter(
+            func.lower(Product.name) == canon.lower(), Product.is_active.is_(True),
+        ).first()
+        if p:
+            return p
+        al = db.query(ProductAlias).filter(func.lower(ProductAlias.alias) == k).first()
+        if not al:
+            return None
+        prod = db.get(Product, al.product_id)
+        return prod if prod and prod.is_active else None
+    by_name, by_id, by_alias = index
+    p = by_name.get(canon.lower())
     if p:
         return p
-    al = db.query(ProductAlias).filter(func.lower(ProductAlias.alias) == k).first()
-    if not al:
-        return None
-    prod = db.get(Product, al.product_id)
-    return prod if prod and prod.is_active else None
+    al = by_alias.get(k.lower())
+    return by_id.get(al.product_id) if al else None
 
 
 def _cell(r, idx):
@@ -215,6 +232,7 @@ def classify_intake_row(
     email: str,
     seen_phones: set[str] | None = None,
     seen_enqs: set[int] | None = None,
+    known_phones: set[str] | None = None,
 ) -> dict:
     """Shared Excel / Create Lead intake rules.
 
@@ -236,7 +254,11 @@ def classify_intake_row(
     if phone_present and not phone_ok:
         shown = phone_n or str(phone or "").strip()
         errs.append(f"missing/invalid phone ({shown})")
-    elif phone_ok and (phone_n in seen_phones or db.query(Lead).filter_by(contact_number_norm=phone_n).first()):
+    elif phone_ok and (
+        phone_n in seen_phones
+        or (phone_n in known_phones if known_phones is not None
+            else bool(db.query(Lead).filter_by(contact_number_norm=phone_n).first()))
+    ):
         dups.append("duplicate phone")
     elif not phone_ok and not email_ok:
         if email_bad:
@@ -476,7 +498,8 @@ async def upload_excel(file: UploadFile = File(...), sheet: str = Form(""),
                        db: Session = Depends(get_db), admin: User = Depends(admin_only)):
     if not file.filename or not file.filename.lower().endswith(".xlsx"):
         raise HTTPException(400, "Please upload an .xlsx file")
-    data = await file.read()
+    from app.utils.uploads import read_bounded
+    data = await read_bounded(file, settings.MAX_UPLOAD_MB * 1024 * 1024, "Workbook")
     if not data:
         raise HTTPException(400, "Uploaded file is empty")
     safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(file.filename))
@@ -509,6 +532,13 @@ async def upload_excel(file: UploadFile = File(...), sheet: str = Form(""),
 
     preview, duplicates, invalids = [], [], []
     seen_phones: set[str] = set()
+    # Preload lookups: the previous per-row queries produced ~20k SQL calls
+    # for a 5,000-row sheet and blocked the event loop on every row.
+    product_index = _preload_product_indexes(db)
+    known_phones = {
+        value for (value,) in db.query(Lead.contact_number_norm)
+        .filter(Lead.contact_number_norm.isnot(None), Lead.contact_number_norm != "").all()
+    }
     cols = _resolve_cols(header)
     for i, r in enumerate(rows[1:], start=2):
         if not any(r):
@@ -536,10 +566,10 @@ async def upload_excel(file: UploadFile = File(...), sheet: str = Form(""),
         }
         rec["legacy_enq"] = None
         rec["phone_norm"] = ""
-        rec["product_unmapped"] = bool((rec.get("product") or "").strip()) and _norm_product(db, rec["product"]) is None
+        rec["product_unmapped"] = bool((rec.get("product") or "").strip()) and _norm_product(db, rec["product"], index=product_index) is None
         classified = classify_intake_row(
             db, name=rec["name"], phone=rec["phone"], enq=rec["enq"], email=rec["email"],
-            seen_phones=seen_phones,
+            seen_phones=seen_phones, known_phones=known_phones,
         )
         rec["legacy_enq"] = classified["legacy_enq"]
         rec["phone_norm"] = classified["phone_norm"]
@@ -625,6 +655,7 @@ def _run_import_job(bid: str, admin_id: str) -> None:
         ok = assigned = pending = 0
         created_leads: list[dict] = []
         new_by_emp: dict = {}
+        product_index = _preload_product_indexes(db)
         commit_every = 25
         for rec in rows:
             emp = None
@@ -647,7 +678,7 @@ def _run_import_job(bid: str, admin_id: str) -> None:
                 continue
             cars = str(rec.get("cars") or "")
             src = _norm_source(db, str(rec.get("source") or ""))
-            prod = _norm_product(db, str(rec.get("product") or ""))
+            prod = _norm_product(db, str(rec.get("product") or ""), index=product_index)
             count, car_error = normalize_car_count(cars or str(rec.get("quantity") or ""), str(rec.get("product") or ""))
             if car_error:
                 db.add(ImportError(
@@ -845,7 +876,8 @@ def import_status(bid: UUID, db: Session = Depends(get_db), _: User = Depends(ad
 
 
 @router.get("/batches")
-def list_batches(db: Session = Depends(get_db), _: User = Depends(admin_only), limit: int = 20):
+def list_batches(db: Session = Depends(get_db), _: User = Depends(admin_only),
+                 limit: int = Query(20, ge=1, le=200)):
     rows = (
         db.query(ImportBatch)
         .filter(ImportBatch.status != "SYNCED")
@@ -863,16 +895,20 @@ def list_batches(db: Session = Depends(get_db), _: User = Depends(admin_only), l
 
 
 @router.get("/{bid}/errors")
-def list_errors(bid: UUID, reason: str = "", db: Session = Depends(get_db), _: User = Depends(admin_only)):
+def list_errors(bid: UUID, reason: str = "", db: Session = Depends(get_db), _: User = Depends(admin_only),
+                limit: int = Query(5000, ge=1, le=5000), offset: int = Query(0, ge=0)):
     q = db.query(ImportError).filter_by(batch_id=bid)
     if reason:
         q = q.filter(ImportError.reason == reason.upper())
-    rows = q.order_by(ImportError.row_number).all()
+    # Counts come from an aggregate query so pagination does not distort them.
+    counts = dict(q.with_entities(ImportError.reason, func.count(ImportError.id))
+                  .group_by(ImportError.reason).all())
+    rows = q.order_by(ImportError.row_number).offset(offset).limit(limit).all()
     return {
         "batch_id": str(bid),
-        "total": len(rows),
-        "duplicates": sum(1 for e in rows if e.reason == "DUPLICATE"),
-        "invalid": sum(1 for e in rows if e.reason == "INVALID"),
+        "total": sum(counts.values()),
+        "duplicates": counts.get("DUPLICATE", 0),
+        "invalid": counts.get("INVALID", 0),
         "items": [_serialize_error(e) for e in rows],
     }
 

@@ -20,7 +20,7 @@ from app.schemas import (
 )
 from app.services import live
 from app.services.lead_service import (
-    FOLLOWUP_SLA_HOURS, SLA_STOP_STATUSES, assign, auto_assign, change_status,
+    FOLLOWUP_SLA_HOURS, assign, auto_assign, change_status,
     employee_by_name, next_enquiry_number, notify_admins,
     open_reassignment_request, record_first_contact, refresh_followup_sla,
     remember_assignment, set_followup_deadline, stop_followup_sla, validate_assignee,
@@ -30,11 +30,11 @@ from app.services.normalize import (
     norm_phone, parse_quantity, normalize_car_count,
 )
 from app.services.pricing import apply_pricing_to_lead, calc_lead_value, round_money
-from app.services.ttl_cache import TTLCache
+from app.services.ttl_cache import TTLCache, register
 from app.utils.storage import get_storage
 
-_EMPLOYEE_SUMMARY_CACHE = TTLCache(ttl_seconds=60, maxsize=1024)
-_LEAD_COUNT_CACHE = TTLCache(ttl_seconds=60, maxsize=2048)
+_EMPLOYEE_SUMMARY_CACHE = register(TTLCache(ttl_seconds=60, maxsize=1024))
+_LEAD_COUNT_CACHE = register(TTLCache(ttl_seconds=60, maxsize=2048))
 
 
 def _money_str(v) -> str | None:
@@ -209,9 +209,14 @@ def _owned_lead(db: Session, lid: UUID, u: User) -> Lead:
     lead = db.get(Lead, lid)
     if not lead:
         raise HTTPException(404, "Not found")
-    if u.role and u.role.name == "EMPLOYEE" and lead.primary_employee_id != u.id:
+    role = getattr(getattr(u, "role", None), "name", None)
+    # Deny by default: only the two seeded roles may reach lead data, and
+    # employees are restricted to leads assigned to them.
+    if role not in ("ADMIN", "EMPLOYEE"):
+        raise HTTPException(403, "Not allowed")
+    if role == "EMPLOYEE" and lead.primary_employee_id != u.id:
         raise HTTPException(403, "Not assigned to you")
-    if u.role and u.role.name == "EMPLOYEE" and lead.sla_state == "COMPLETED":
+    if role == "EMPLOYEE" and lead.sla_state == "COMPLETED":
         status = db.get(LeadStatus, lead.status_id)
         if status and status.name == "Converted":
             raise HTTPException(403, "Converted leads cannot be edited or reopened.")
@@ -933,12 +938,13 @@ def set_status(lid: UUID, body: StatusChange, db: Session = Depends(get_db), u: 
             if body.reminder_date != lead.reminder_date:
                 lead.reminder_done = False
             lead.reminder_date = body.reminder_date
-        if status.name in SLA_STOP_STATUSES or body.sla_state == "COMPLETED":
+        if body.sla_state == "COMPLETED" or status.name == "Converted":
             stop_followup_sla(lead)
         elif body.reminder_date is not None:
             # Explicit new reminder on Done/Reopen path also moves this lead's overdue date.
             set_followup_deadline(db, lead, body.reminder_date)
         else:
+            # Reopen/non-completed path: Not Interested can be reopened, so restart SLA.
             refresh_followup_sla(db, lead, hours=FOLLOWUP_SLA_HOURS)
         db.commit()
         return {"ok": True, "sla_state": lead.sla_state, "status": status.name, "activity_recorded": False,
@@ -1462,9 +1468,8 @@ async def upload_doc(lid: UUID, file: UploadFile, doc_type: str = "Other",
                      db: Session = Depends(get_db), u: User = Depends(current_user)):
     _require_lead_write(u)
     _owned_lead(db, lid, u)
-    data = await file.read()
-    if len(data) > settings.MAX_UPLOAD_MB * 1024 * 1024:
-        raise HTTPException(400, "File too large")
+    from app.utils.uploads import read_bounded
+    data = await read_bounded(file, settings.MAX_UPLOAD_MB * 1024 * 1024, "File")
     try:
         path = get_storage().save(str(lid), file.filename, data)
     except ValueError as exc:

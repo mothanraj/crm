@@ -12,10 +12,12 @@ Logic (Sep 2026):
 from __future__ import annotations
 
 import logging
+import random
 import smtplib
 import threading
 import time
 from contextlib import contextmanager
+from html import escape as _html_escape
 from email.message import EmailMessage
 from email.utils import formataddr
 
@@ -24,6 +26,20 @@ from sqlalchemy import text
 from app.core.config import settings
 
 log = logging.getLogger(__name__)
+
+
+def _h(value) -> str:
+    """Escape untrusted lead data before placing it in an HTML email."""
+    return _html_escape("" if value is None else str(value), quote=True)
+
+
+def _mask_email(value: str) -> str:
+    """Keep logs free of full recipient addresses."""
+    if not value or "@" not in value:
+        return "-"
+    local, domain = value.rsplit("@", 1)
+    return f"{local[:1]}***@{domain}"
+
 
 # Fewer, larger messages reduce SMTP handshakes and shared-host rate limits.
 ASSIGNMENT_EMAIL_CHUNK = max(1, int(settings.ASSIGNMENT_EMAIL_CHUNK))
@@ -206,7 +222,7 @@ class SMTPMailer:
 
     def send(self, to_email: str, to_name: str, subject: str, html: str) -> bool:
         if not emails_enabled():
-            log.info("email disabled — skipping '%s' to %s", subject, to_email)
+            log.info("email disabled — skipping '%s' to %s", subject, _mask_email(to_email))
             return False
         if not to_email:
             log.warning("email skipped — empty recipient for '%s'", subject)
@@ -219,7 +235,7 @@ class SMTPMailer:
                 self._send_once(msg)
                 log.info(
                     "email sent '%s' to %s in %.2fs attempt=%d session_messages=%d html=%d bytes",
-                    subject, to_email, time.perf_counter() - started, attempt,
+                    subject, _mask_email(to_email), time.perf_counter() - started, attempt,
                     self._sent, len(html),
                 )
                 return True
@@ -228,15 +244,16 @@ class SMTPMailer:
                 self.close()
                 log.warning(
                     "email attempt %d/%d failed '%s' to %s after %.2fs: %s: %s",
-                    attempt, attempts, subject, to_email, elapsed,
+                    attempt, attempts, subject, _mask_email(to_email), elapsed,
                     type(exc).__name__, exc,
                 )
                 if not _transient_smtp_error(exc) or attempt >= attempts:
-                    log.error("email send failed '%s' to %s: %s", subject, to_email, exc)
+                    log.error("email send failed '%s' to %s: %s", subject, _mask_email(to_email), exc)
                     return False
                 delay = self.retry_delays[min(attempt - 1, len(self.retry_delays) - 1)]
                 if delay > 0:
-                    time.sleep(delay)
+                    # Randomise retries so concurrent failures don't stampede SMTP.
+                    time.sleep(delay * (0.5 + random.random()))
         return False
 
 
@@ -298,28 +315,33 @@ def _is_direct_call(item: dict) -> bool:
 
 def _lead_card(index: int, item: dict) -> str:
     """Full customer details card for one assigned lead."""
+    due_text = _h(item.get("deadline_str") or "—")
     if _is_direct_call(item):
         due = (
-            f"<li><b>URGENT — Direct Call. Update the process within 24 hours. Due:</b> "
-            f"{item.get('deadline_str') or '—'}</li>"
+            "<li><b>URGENT — Direct Call. Update the process within 24 hours. Due:</b> "
+            f"{due_text}</li>"
         )
     else:
-        due = f"<li><b>Due date (contact within 3 days):</b> {item.get('deadline_str') or '—'}</li>"
+        due = f"<li><b>Due date (contact within 3 days):</b> {due_text}</li>"
+    legacy = f" / Excel #{_h(item.get('legacy_enq'))}" if item.get("legacy_enq") is not None else ""
+    alt = f" / {_h(item.get('alternate_contact'))}" if item.get("alternate_contact") else ""
+    qty = f" ({_h(item.get('quantity_raw'))})" if item.get("quantity_raw") else ""
+    url = _h(item.get("lead_url") or "#")
     return f"""<hr>
-<h3>{index}. {item.get('customer_name') or '—'} ({item.get('enquiry_number') or '—'})</h3>
+<h3>{index}. {_h(item.get('customer_name') or '—')} ({_h(item.get('enquiry_number') or '—')})</h3>
 <ul>
-<li><b>Enquiry number:</b> {item.get('enquiry_number') or '—'}{(' / Excel #' + str(item.get('legacy_enq'))) if item.get('legacy_enq') is not None else ''}</li>
-<li><b>Enquiry date:</b> {item.get('enquiry_date') or '—'}</li>
-<li><b>Assigned date:</b> {item.get('assigned_date_str') or '—'}</li>
-<li><b>Customer name:</b> {item.get('customer_name') or '—'}</li>
-<li><b>Phone number:</b> {item.get('contact_number') or '—'}{(' / ' + str(item.get('alternate_contact'))) if item.get('alternate_contact') else ''}</li>
-<li><b>Product details:</b> {item.get('product') or '—'}{(' (' + str(item.get('quantity_raw')) + ')') if item.get('quantity_raw') else ''}</li>
+<li><b>Enquiry number:</b> {_h(item.get('enquiry_number') or '—')}{legacy}</li>
+<li><b>Enquiry date:</b> {_h(item.get('enquiry_date') or '—')}</li>
+<li><b>Assigned date:</b> {_h(item.get('assigned_date_str') or '—')}</li>
+<li><b>Customer name:</b> {_h(item.get('customer_name') or '—')}</li>
+<li><b>Phone number:</b> {_h(item.get('contact_number') or '—')}{alt}</li>
+<li><b>Product details:</b> {_h(item.get('product') or '—')}{qty}</li>
 {due}
-<li><b>Email:</b> {item.get('email') or '—'}</li>
-<li><b>Company:</b> {item.get('company_name') or '—'}</li>
-<li><b>City:</b> {item.get('city') or '—'}</li>
-<li><b>Source:</b> {item.get('source') or '—'}</li>
-<li><b>Open in CRM:</b> <a href="{item.get('lead_url') or '#'}">{item.get('lead_url') or '—'}</a></li>
+<li><b>Email:</b> {_h(item.get('email') or '—')}</li>
+<li><b>Company:</b> {_h(item.get('company_name') or '—')}</li>
+<li><b>City:</b> {_h(item.get('city') or '—')}</li>
+<li><b>Source:</b> {_h(item.get('source') or '—')}</li>
+<li><b>Open in CRM:</b> <a href="{url}">{url}</a></li>
 </ul>"""
 
 
@@ -464,35 +486,40 @@ def build_overdue_digest(date_str: str, groups: list[dict]) -> tuple[str, str]:
         )
     rows = ""
     for g in groups:
-        rows += f"<h3>{g.get('employee', '—')} — {len(g.get('leads', []))} not updated</h3><ul>"
+        emp = _h(g.get("employee") or "Employee")
+        rows += f"<h3>{emp} — {len(g.get('leads', []))} not updated</h3><ul>"
         for item in g.get("leads", []):
+            name = _h(item.get("customer_name") or "—")
+            enq = _h(item.get("enquiry_number") or "—")
+            phone = _h(item.get("phone") or "—")
+            assigned = _h(item.get("assigned_date_str") or "—")
+            deadline = _h(item.get("deadline_str") or "—")
+            days = _h(item.get("days_overdue") or 0)
+            url = _h(item.get("lead_url") or "#")
             if _is_direct_call(item) and not item.get("is_reminder_due"):
                 rows += (
-                    f"<li><b>{g.get('employee', 'Employee')}</b> has not followed "
-                    f"<b>{item.get('customer_name') or '—'}</b> "
-                    f"({item.get('enquiry_number')}) yet. Direct Call — process was not updated "
-                    f"within 24 hours. Phone {item.get('phone') or '—'}, "
-                    f"assigned {item.get('assigned_date_str') or '—'}, "
-                    f"due {item.get('deadline_str')} — "
-                    f"<a href=\"{item.get('lead_url')}\">open lead</a></li>"
+                    f"<li><b>{emp}</b> has not followed "
+                    f"<b>{name}</b> "
+                    f"({enq}) yet. Direct Call — process was not updated "
+                    f"within 24 hours. Phone {phone}, "
+                    f"assigned {assigned}, due {deadline} — "
+                    f"<a href=\"{url}\">open lead</a></li>"
                 )
             elif item.get("is_reminder_due"):
                 rows += (
-                    f"<li><b>{g.get('employee', 'Employee')}</b> did not talk to "
-                    f"<b>{item.get('customer_name') or '—'}</b> "
-                    f"({item.get('enquiry_number')}) by the reminder date. "
-                    f"Phone {item.get('phone') or '—'}, "
-                    f"assigned {item.get('assigned_date_str') or '—'}, "
-                    f"reminder/overdue {item.get('deadline_str')}, {item.get('days_overdue')} day(s) overdue — "
-                    f"<a href=\"{item.get('lead_url')}\">open lead</a></li>"
+                    f"<li><b>{emp}</b> did not talk to "
+                    f"<b>{name}</b> "
+                    f"({enq}) by the reminder date. "
+                    f"Phone {phone}, assigned {assigned}, "
+                    f"reminder/overdue {deadline}, {days} day(s) overdue — "
+                    f"<a href=\"{url}\">open lead</a></li>"
                 )
             else:
                 rows += (
-                    f"<li><b>{item.get('customer_name') or '—'}</b> "
-                    f"({item.get('enquiry_number')}) — {item.get('phone') or '—'}, "
-                    f"assigned {item.get('assigned_date_str') or '—'}, "
-                    f"due {item.get('deadline_str')}, {item.get('days_overdue')} day(s) overdue — "
-                    f"<a href=\"{item.get('lead_url')}\">open lead</a></li>"
+                    f"<li><b>{name}</b> "
+                    f"({enq}) — {phone}, "
+                    f"assigned {assigned}, due {deadline}, {days} day(s) overdue — "
+                    f"<a href=\"{url}\">open lead</a></li>"
                 )
         rows += "</ul>"
     html = f"""<p>{intro}</p>

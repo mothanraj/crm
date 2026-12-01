@@ -19,10 +19,6 @@ function pctLabel(dataKey: string, total: number, fontSize = 11) {
   );
 }
 
-export { Analytics } from './analytics';
-export { CreateLead } from './createLead';
-export { EmployeeDailyReport } from './dailyReport';
-
 const COLORS = ['#65A30D', '#6E6E6E', '#B5CC18', '#3F6212', '#A3A380', '#2F9E44', '#E8890C', '#84cc16', '#a3a380', '#4d7c0f', '#14b8a6', '#1971C2'];
 
 const LEAD_PAGE_SIZE = 100;
@@ -391,8 +387,7 @@ function carCountError(raw: string, productName: string) {
   return '';
 }
 
-async function downloadReport(path: string, filename: string, params?: Record<string, string>) {
-  const res = await api.get(path, { responseType: 'blob', params, timeout: 120000 });
+async function saveBlobResponse(res: any, filename: string) {
   const ctype = String(res.headers?.['content-type'] ?? '');
   if (ctype.includes('application/json')) {
     const text = await (res.data as Blob).text();
@@ -411,6 +406,11 @@ async function downloadReport(path: string, filename: string, params?: Record<st
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
+}
+
+async function downloadReport(path: string, filename: string, params?: Record<string, string>) {
+  const res = await api.get(path, { responseType: 'blob', params, timeout: 120000 });
+  await saveBlobResponse(res, filename);
 }
 
 /* ================= LOGIN ================= */
@@ -2336,24 +2336,27 @@ export function Leads() {
   const [sla, setSla] = useState('');
   const [starred, setStarred] = useState('');
   const [sort, setSort] = useState('');
+  const [exporting, setExporting] = useState<'' | 'excel' | 'pdf'>('');
   const [validationMessage, setValidationMessage] = useState('');
   const [conversionToConfirm, setConversionToConfirm] = useState<any>(null);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [drafts, setDrafts] = useState<Record<string, { remarks: string; review: string; progress: string; reminderDate: string; quotationValue?: string }>>({});
-  const [savingId, setSavingId] = useState<string | null>(null);
+  const [savingIds, setSavingIds] = useState<Set<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
   const [followupForms, setFollowupForms] = useState<Record<string, Array<{ remarks: string; review: string; progress: string; reminderDate: string; quotationValue?: string }>>>({});
   const [quoteFormLead, setQuoteFormLead] = useState<any>(null);
   const size = 15;
+  /** One source of truth for the active filters: used by both the list and the export. */
+  const exportParams = { search, status, source, customer_review: category, sla, starred, ...(sort ? { sort } : {}) };
   useEffect(() => { api.get('/masters').then((r) => setMasters(r.data)).catch(() => setError('Could not load filters.')); }, []);
   useEffect(() => {
     const ctrl = new AbortController();
     const t = setTimeout(() => {
       setLoading(true); setError('');
       api.get('/leads', {
-        params: { search, status, source, customer_review: category, sla, starred, page, size, ...(sort ? { sort } : {}) },
+        params: { ...exportParams, page, size },
         signal: ctrl.signal,
       })
         .then((r) => {
@@ -2390,15 +2393,16 @@ export function Leads() {
   const todayISO = new Date().toISOString().slice(0, 10);
   const reminderOf = (lead: any) => (lead.reminder_date || '').slice(0, 10);
   const draftFor = (lead: any) => drafts[lead.id] || { remarks: lead.employee_remarks || '', review: lead.customer_review || '', progress: lead.employee_remarks ? lead.status_id : '', reminderDate: '', quotationValue: lead.quotation_value ?? '0' };
+  const isNotInterestedAction = (name: string) => name === 'Not Interested' || name === 'Not Interested/Spam';
   /** The three mandatory work fields (Remarks, Category, Work Action). Reminder Date is optional. */
   const workFormIncomplete = (form: { remarks: string; review: string; progress: string }, lead: any) => {
     const actionName = nameOf('statuses', form.progress);
-    return !form?.remarks.trim() || !form.review || !actionOptions.includes(actionName);
+    return !form?.remarks.trim() || !form.review || !(actionOptions.includes(actionName) || isNotInterestedAction(actionName));
   };
   /** Reminder Date unlocks only after Category, Work Action and Remarks are filled. */
   const reminderUnlocked = (form: { remarks: string; review: string; progress: string }, lead: any) => {
     const actionName = nameOf('statuses', form.progress);
-    return !!form?.remarks.trim() && !!form.review && actionOptions.includes(actionName);
+    return !!form?.remarks.trim() && !!form.review && (actionOptions.includes(actionName) || isNotInterestedAction(actionName));
   };
   const isConvertedLocked = (lead: any) => lead.sla_state === 'COMPLETED' && nameOf('statuses', lead.status_id) === 'Converted';
   const isNotInterestedLocked = (lead: any) => lead.sla_state === 'COMPLETED' && ['Not Interested', 'Not Interested/Spam'].includes(nameOf('statuses', lead.status_id));
@@ -2452,6 +2456,117 @@ export function Leads() {
     if (quoteSent(lead.status_id)) return true;
     return false;
   };
+
+  /** Build the exact grid the table shows: same columns for this role, same display text. */
+  const buildLeadGrid = (leads: any[]) => {
+    const employee = role === 'EMPLOYEE';
+    const headers = [
+      'Enquiry Number', 'Customer details', 'Contact / Email', 'Cars', 'Product',
+      'Category', 'Progress', 'Remarks',
+      ...(employee ? ['Reminder Date'] : []),
+      'Source', 'Current status', 'Lead status',
+      ...(employee ? [] : ['Employee']),
+      moneyHeader('Lead Value'),
+      ...(employee ? ['Quotation form'] : []),
+      moneyHeader('Quotation value'),
+    ];
+    const slaLabel = (state: string) => state === 'OVERDUE' ? 'Overdue'
+      : state === 'COMPLETED' ? 'Completed' : state === 'PENDING' ? 'Pending' : (state || '—');
+    const rows = leads.map((l) => {
+      const history = l.work_history || [];
+      const categoryText = history.length
+        ? history.map((h: any, i: number) => `${i + 1}. ${h.category || '—'}`).join('\n')
+        : (l.customer_review || '—');
+      const progressText = history.length
+        ? labeledProgressHistory(history).map((h: any, i: number) => `${i + 1}. ${h.displayAction}`).join('\n')
+        : nameOf('statuses', l.status_id);
+      const lastProgress = history.length ? labeledProgressHistory(history).slice(-1)[0]?.displayAction : '';
+      const currentStatus = employee && lastProgress ? lastProgress
+        : (nameOf('statuses', l.status_id) === 'New Lead' && l.primary_employee_id ? 'Assigned' : nameOf('statuses', l.status_id));
+      const remarksText = history.length
+        ? history.map((h: any, i: number) => {
+            const text = String(h.remarks || '').replace(/\n?\[[^\]]*\]\s*$/u, '').trim() || '—';
+            return `${i + 1}. ${text}${h.at ? ` ${fmtDate(h.at)} ${fmtTime(h.at)}` : ''}`;
+          }).join('\n')
+        : (l.employee_remarks || '—');
+      const reminderText = (() => {
+        const withDate = history.filter((h: any) => h.reminder_date);
+        const lines = withDate.map((h: any, i: number) => `${i + 1}. ${fmtDMY(h.reminder_date)}${h.reminder_done ? ' ✓' : ''}`);
+        if (reminderOf(l) && !withDate.some((h: any) => String(h.reminder_date).slice(0, 10) === reminderOf(l))) {
+          lines.push(`${lines.length + 1}. ${fmtDMY(l.reminder_date)}${l.reminder_done ? ' ✓' : ''}`);
+        }
+        return lines.length ? lines.join('\n') : '—';
+      })();
+      const quoteUnlocked = isQuotationUnlocked(l);
+      const quoteFormText = l.quotation_form?.quotation_number
+        ? `${l.quotation_form.quotation_number}${l.quotation_form.revision ? ` · ${l.quotation_form.revision}` : ''}`
+        : (quoteUnlocked ? 'Save form for REF' : '—');
+      const quoteRows = (() => {
+        if (!quoteUnlocked && !l.quotation_form?.quotation_number) return [];
+        const values = (l.quotation_value_history || []).filter((h: any) => h?.quotation_value != null && h.quotation_value !== '');
+        return values.length ? values : (l.quotation_value != null && l.quotation_value !== ''
+          ? [{ revision: l.quotation_form?.revision || 'R0', quotation_value: l.quotation_value }] : []);
+      })();
+      const quotationValue = quoteRows.length
+        ? quoteRows.map((h: any, i: number) => `${h.revision || `R${i}`}  ${moneyCell(h.quotation_value)}`).join('\n')
+        : '—';
+      return [
+        `${l.is_starred ? '★ ' : '☆ '}${l.enquiry_number || ''}`,
+        [l.customer_name || '—', l.company_name || '—', l.city || '—'].join('\n'),
+        `${l.contact_number || '—'}\n${l.email || 'No email'}`,
+        l.quantity_raw || '—',
+        prodName(l, nameOf),
+        categoryText,
+        progressText,
+        remarksText,
+        ...(employee ? [reminderText] : []),
+        l.source_name || nameOf('sources', l.source_id),
+        currentStatus,
+        slaLabel(l.sla_state),
+        ...(employee ? [] : [l.primary_employee_id ? nameOf('employees', l.primary_employee_id) : 'Pending']),
+        moneyCell(l.lead_value),
+        ...(employee ? [quoteFormText] : []),
+        quotationValue,
+      ];
+    });
+    return { headers, rows };
+  };
+
+  const activeFilters = () => {
+    const out: string[] = [];
+    if (search.trim()) out.push(`Search: ${search.trim()}`);
+    if (category) out.push(`Category: ${category}`);
+    if (status) out.push(`Status: ${masters?.statuses?.find((s: any) => String(s.id) === String(status))?.name || status}`);
+    if (source) out.push(`Source: ${masters?.sources?.find((s: any) => String(s.id) === String(source))?.name || source}`);
+    if (sla) {
+      const labels: Record<string, string> = { PENDING: 'Pending', COMPLETED: 'Completed', NOT_INTERESTED: 'Not Interested' };
+      out.push(`Lead status: ${labels[sla] || sla}`);
+    }
+    if (starred) out.push('Starred only');
+    if (sort) out.push(`Sort: ${sort === 'lead_value_desc' ? 'Lead High' : 'Lead Low'}`);
+    return out;
+  };
+
+  const downloadLeads = async (format: 'excel' | 'pdf') => {
+    if (exporting) return;
+    setExporting(format);
+    setError('');
+    try {
+      const { items } = await fetchAllLeads(exportParams, 100000);
+      const { headers, rows } = buildLeadGrid(items);
+      const date = new Date().toISOString().slice(0, 10);
+      const res = await api.post('/leads/export', {
+        format, headers, rows, filters: activeFilters(), filename: `Leads_${date}`,
+      }, { responseType: 'blob', timeout: 120000 });
+      await saveBlobResponse(res, `Leads_${date}.${format === 'excel' ? 'xlsx' : 'pdf'}`);
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail || (e instanceof Error ? e.message : '');
+      setError(detail ? `Could not download leads: ${detail}` : apiError(e, 'Could not download leads'));
+    } finally {
+      setExporting('');
+    }
+  };
+
   const lockedLeadMessage = (lead: any) => isConvertedLocked(lead)
     ? 'This lead is converted and cannot be edited.'
     : 'This lead is not interested and cannot be edited.';
@@ -2461,7 +2576,7 @@ export function Leads() {
     const productName = masters?.products?.find((p: any) => p.id === productId)?.name || prodName(lead, nameOf);
     const problem = carCountError(String(carsRaw || ''), productName);
     if (problem) { setValidationMessage(problem); return; }
-    setSavingId(lead.id);
+    setSavingIds((s) => new Set(s).add(lead.id));
     try {
       const { data } = await api.put(`/leads/${lead.id}`, {
         product_id: productId || null,
@@ -2470,7 +2585,7 @@ export function Leads() {
       setItems((current) => current.map((item) => item.id === lead.id ? { ...item, ...data } : item));
     } catch (e: any) {
       setValidationMessage(e?.response?.data?.detail || 'Could not save product and cars');
-    } finally { setSavingId(null); }
+    } finally { setSavingIds((s) => { const n = new Set(s); n.delete(lead.id); return n; }); }
   };
   const saveLead = async (lead: any, done = false, conversionConfirmed = false) => {
     if (role === 'EMPLOYEE' && isConvertedLocked(lead)) {
@@ -2489,7 +2604,7 @@ export function Leads() {
       return;
     }
     setConversionToConfirm(null);
-    setSavingId(lead.id);
+    setSavingIds((s) => new Set(s).add(lead.id));
     try {
       const qv = actionName === 'Quotation sent' ? quotationFromForm(lead) : '';
       const rawRemarks = draft.remarks.trim() || 'Lead completed';
@@ -2532,7 +2647,7 @@ export function Leads() {
       }
     } catch (e: any) {
       setValidationMessage(e?.response?.data?.detail || 'Could not save lead remarks');
-    } finally { setSavingId(null); }
+    } finally { setSavingIds((s) => { const n = new Set(s); n.delete(lead.id); return n; }); }
   };
   const addFollowUp = (lead: any) => {
     setFollowupForms((current) => ({
@@ -2548,9 +2663,9 @@ export function Leads() {
   };
   /** Tick the live reminder done / not done: strikes it through, keeps the date. */
   const toggleLeadReminder = async (lead: any) => {
-    if (savingId === lead.id) return;
+    if (savingIds.has(lead.id)) return;
     const done = !lead.reminder_done;
-    setSavingId(lead.id);
+    setSavingIds((s) => new Set(s).add(lead.id));
     try {
       const { data } = await api.put(`/leads/${lead.id}`, { reminder_done: done });
       const d = data.reminder_done ?? done;
@@ -2565,13 +2680,13 @@ export function Leads() {
       } : item));
     } catch (e: any) {
       setValidationMessage(e?.response?.data?.detail || 'Could not update reminder');
-    } finally { setSavingId(null); }
+    } finally { setSavingIds((s) => { const n = new Set(s); n.delete(lead.id); return n; }); }
   };
   /** Tick a single history entry's reminder done / not done. */
   const toggleEntryReminder = async (lead: any, entry: any) => {
-    if (!entry?.id || savingId === lead.id) return;
+    if (!entry?.id || savingIds.has(lead.id)) return;
     const done = !entry.reminder_done;
-    setSavingId(lead.id);
+    setSavingIds((s) => new Set(s).add(lead.id));
     try {
       const { data } = await api.post(`/leads/${lead.id}/activities/${entry.id}/reminder-done`, { done });
       const sameDate = String(entry.reminder_date || '').slice(0, 10) !== ''
@@ -2586,7 +2701,7 @@ export function Leads() {
         : item));
     } catch (e: any) {
       setValidationMessage(e?.response?.data?.detail || 'Could not update reminder');
-    } finally { setSavingId(null); }
+    } finally { setSavingIds((s) => { const n = new Set(s); n.delete(lead.id); return n; }); }
   };
   const tickBtn = (done: boolean) => `tap-target rounded-md border text-sm shrink-0 ${done ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700' : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`;
   const reminderTickable = (lead: any) => role !== 'EMPLOYEE' && !(role === 'EMPLOYEE' && (isOutreachLocked(lead) || isFrozen(lead)));
@@ -2597,7 +2712,7 @@ export function Leads() {
       setValidationMessage('Please fill Remarks, Category, and Work Action for this follow-up.');
       return;
     }
-    setSavingId(lead.id);
+    setSavingIds((s) => new Set(s).add(lead.id));
     try {
       const qv = actionName === 'Quotation sent' ? quotationFromForm(lead) : '';
       const stampedRemarks = withUpdateStamp(form.remarks.trim());
@@ -2612,11 +2727,23 @@ export function Leads() {
       setItems((current) => current.map((item) => item.id === lead.id ? { ...item, status_id: statusId(form.progress) || item.status_id, employee_remarks: stampedRemarks, customer_review: form.review, quotation_value: qv || item.quotation_value, reminder_date: data.reminder_date ?? item.reminder_date ?? null, reminder_done: data.reminder_done ?? (form.reminderDate ? false : true), sla_state: data.sla_state ?? item.sla_state, work_history: [...((item.work_history || []).map((h: any) => (h.reminder_date && (!form.reminderDate || String(h.reminder_date).slice(0, 10) !== form.reminderDate) ? { ...h, reminder_done: true } : h))), { remarks: stampedRemarks, category: form.review, quotation_value: qv || null, work_action: nameOf('statuses', form.progress || item.status_id), reminder_date: form.reminderDate || null, reminder_done: false, at: new Date().toISOString() }] } : item));
       setFollowupForms((current) => ({ ...current, [lead.id]: (current[lead.id] || []).filter((_, i) => i !== index) }));
     } catch (e: any) { setValidationMessage(e?.response?.data?.detail || 'Could not save follow-up'); }
-    finally { setSavingId(null); }
+    finally { setSavingIds((s) => { const n = new Set(s); n.delete(lead.id); return n; }); }
   };
   return (
     <div className="min-w-0 max-w-full">
       <PageHeader title="Leads" subtitle={`${total} lead${total === 1 ? '' : 's'} found · Create Lead or Excel import · auto-assign round-robin when no employee is selected`} />
+      <div className="flex flex-wrap justify-end gap-2 mb-3">
+        <button type="button" className="btn-primary whitespace-nowrap"
+          disabled={!!exporting} title="Download the leads currently shown as Excel"
+          onClick={() => void downloadLeads('excel')}>
+          {exporting === 'excel' ? 'Preparing…' : '⬇ Excel'}
+        </button>
+        <button type="button" className="btn-primary whitespace-nowrap"
+          disabled={!!exporting} title="Download the leads currently shown as PDF (landscape)"
+          onClick={() => void downloadLeads('pdf')}>
+          {exporting === 'pdf' ? 'Preparing…' : '⬇ PDF'}
+        </button>
+      </div>
       <div className="card p-3 sm:p-4 mb-4 grid grid-cols-1 gap-2 sm:gap-3 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr_1fr]">
         <input className="input min-w-0 min-h-[44px] text-base" placeholder="🔍 Search name, phone, enquiry, city…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
         <select className="input min-w-0 min-h-[44px] text-base" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
@@ -2713,7 +2840,7 @@ export function Leads() {
                       <dd className="text-graphite-900 mt-0.5 tabular-nums inline-flex items-center gap-1.5">
                         <span className={l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>{fmtDMY(l.reminder_date)}</span>
                         {l.reminder_date && reminderTickable(l) && (
-                          <button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleLeadReminder(l)} className={tickBtn(!!l.reminder_done)}>✓</button>
+                          <button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingIds.has(l.id)} onClick={() => toggleLeadReminder(l)} className={tickBtn(!!l.reminder_done)}>✓</button>
                         )}
                       </dd>
                     </div>}
@@ -2805,7 +2932,7 @@ export function Leads() {
                             className="input text-base mt-1 min-h-[44px] text-center w-full"
                             type="number"
                             min="2"
-                            disabled={savingId === l.id}
+                            disabled={savingIds.has(l.id)}
                             value={l.quantity_raw || ''}
                             placeholder="2"
                             onChange={(e) => setItems((current) => current.map((item) => item.id === l.id ? { ...item, quantity_raw: e.target.value } : item))}
@@ -2823,7 +2950,7 @@ export function Leads() {
                       {canEditProductCars(l) && !frozen ? (
                         <select
                           className="input text-base mt-1 min-h-[44px] w-full"
-                          disabled={savingId === l.id}
+                          disabled={savingIds.has(l.id)}
                           value={l.product_id || ''}
                           onChange={(e) => saveProductCars(l, e.target.value, l.quantity_raw || '')}
                         >
@@ -2895,7 +3022,7 @@ export function Leads() {
                               value={form.reminderDate}
                               onChange={(e) => setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, reminderDate: e.target.value } : item) }))}
                             />
-                            <button type="button" className="btn-primary !px-3 !py-2 text-sm w-full min-h-[44px]" disabled={savingId === l.id || workFormIncomplete(form, l)} onClick={() => saveFollowup(l, index)}>{savingId === l.id ? 'Saving…' : `Save follow-up ${(l.work_history?.length || 1) + index + 1}`}</button>
+                            <button type="button" className="btn-primary !px-3 !py-2 text-sm w-full min-h-[44px]" disabled={savingIds.has(l.id) || workFormIncomplete(form, l)} onClick={() => saveFollowup(l, index)}>{savingIds.has(l.id) ? 'Saving…' : `Save follow-up ${(l.work_history?.length || 1) + index + 1}`}</button>
                           </div>
                         ))}
                       </div>
@@ -2922,9 +3049,9 @@ export function Leads() {
                                 onChange={(e) => setDrafts((current) => ({ ...current, [l.id]: { ...draftFor(l), reminderDate: e.target.value } }))}
                               />
                             </div>
-                            <button type="button" className="btn-primary !px-3 !py-2 text-sm mt-2 w-full min-h-[44px]" disabled={savingId === l.id || workFormIncomplete(draft, l)} onClick={() => saveLead(l)}>{savingId === l.id ? 'Saving…' : 'Save'}</button>
+                            <button type="button" className="btn-primary !px-3 !py-2 text-sm mt-2 w-full min-h-[44px]" disabled={savingIds.has(l.id) || workFormIncomplete(draft, l)} onClick={() => saveLead(l)}>{savingIds.has(l.id) ? 'Saving…' : 'Save'}</button>
                           </>
-                        ) : (<div className="text-sm text-graphite-900 mt-1 break-words whitespace-pre-wrap">{l.work_history?.length ? (<>{l.work_history.map((entry: any, index: number) => <div key={`m-remark-${index}`} className="border-b border-graphite-100 pb-2 mb-2 last:border-b-0 last:mb-0"><div><b>{index + 1}.</b> {String(entry.remarks || '').replace(/\n?\[[^\]]*\]\s*$/u, '').trim() || '—'}</div>{entry.at && <div className="mt-1 inline-flex items-baseline gap-3 text-xs font-semibold text-brand-700 tabular-nums whitespace-nowrap"><span>{fmtDate(entry.at)}</span><span>{fmtTime(entry.at)}</span></div>}{entry.reminder_date ? <span className="mt-0.5 block text-xs text-graphite-500 tabular-nums inline-flex items-center gap-1"><span className={entry.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>Reminder: {fmtDMY(entry.reminder_date)}</span>{entry.id && reminderTickable(l) && (<button type="button" title={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleEntryReminder(l, entry)} className={`${tickBtn(!!entry.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}>✓</button>)}</span> : null}</div>)}{l.reminder_date && !(l.work_history || []).some((entry: any) => entry.reminder_date && String(entry.reminder_date).slice(0, 10) === String(l.reminder_date || '').slice(0, 10)) && (<div className="mt-1 text-xs text-graphite-500 tabular-nums inline-flex items-center gap-1"><span className={l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>{fmtDMY(l.reminder_date)}</span>{reminderTickable(l) && (<button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleLeadReminder(l)} className={`${tickBtn(!!l.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}>✓</button>)}</div>)}</>) : (<span className="inline-flex items-center gap-1.5 flex-wrap">{l.employee_remarks || '—'}{l.reminder_date ? (<><span className={`text-xs text-graphite-500 ${l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}`}>{fmtDMY(l.reminder_date)}</span>{reminderTickable(l) && (<button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingId === l.id} onClick={() => toggleLeadReminder(l)} className={tickBtn(!!l.reminder_done)}>✓</button>)}</>) : null}</span>)}</div>)}
+                        ) : (<div className="text-sm text-graphite-900 mt-1 break-words whitespace-pre-wrap">{l.work_history?.length ? (<>{l.work_history.map((entry: any, index: number) => <div key={`m-remark-${index}`} className="border-b border-graphite-100 pb-2 mb-2 last:border-b-0 last:mb-0"><div><b>{index + 1}.</b> {String(entry.remarks || '').replace(/\n?\[[^\]]*\]\s*$/u, '').trim() || '—'}</div>{entry.at && <div className="mt-1 inline-flex items-baseline gap-3 text-xs font-semibold text-brand-700 tabular-nums whitespace-nowrap"><span>{fmtDate(entry.at)}</span><span>{fmtTime(entry.at)}</span></div>}{entry.reminder_date ? <span className="mt-0.5 block text-xs text-graphite-500 tabular-nums inline-flex items-center gap-1"><span className={entry.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>Reminder: {fmtDMY(entry.reminder_date)}</span>{entry.id && reminderTickable(l) && (<button type="button" title={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingIds.has(l.id)} onClick={() => toggleEntryReminder(l, entry)} className={`${tickBtn(!!entry.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}>✓</button>)}</span> : null}</div>)}{l.reminder_date && !(l.work_history || []).some((entry: any) => entry.reminder_date && String(entry.reminder_date).slice(0, 10) === String(l.reminder_date || '').slice(0, 10)) && (<div className="mt-1 text-xs text-graphite-500 tabular-nums inline-flex items-center gap-1"><span className={l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}>{fmtDMY(l.reminder_date)}</span>{reminderTickable(l) && (<button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingIds.has(l.id)} onClick={() => toggleLeadReminder(l)} className={`${tickBtn(!!l.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}>✓</button>)}</div>)}</>) : (<span className="inline-flex items-center gap-1.5 flex-wrap">{l.employee_remarks || '—'}{l.reminder_date ? (<><span className={`text-xs text-graphite-500 ${l.reminder_done ? 'reminder-done' : 'text-[#E8890C] font-medium'}`}>{fmtDMY(l.reminder_date)}</span>{reminderTickable(l) && (<button type="button" title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'} disabled={savingIds.has(l.id)} onClick={() => toggleLeadReminder(l)} className={tickBtn(!!l.reminder_done)}>✓</button>)}</>) : null}</span>)}</div>)}
                       </div>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -2932,9 +3059,9 @@ export function Leads() {
                         <span className="text-xs font-semibold text-emerald-700">✓ Done</span>
                       ) : (
                         <button type="button" data-reopen={l.sla_state === 'COMPLETED' ? '' : undefined} className={`btn-secondary !px-4 !py-2 text-sm min-h-[44px] flex-1 ${l.sla_state === 'COMPLETED' ? '!bg-amber-100 !text-amber-900 !border-amber-300' : '!bg-blue-600 !text-white !border-blue-600'}`}
-                          disabled={savingId === l.id}
+                          disabled={savingIds.has(l.id)}
                           onClick={() => saveLead(l, l.sla_state !== 'COMPLETED')}>
-                          {savingId === l.id ? 'Saving…' : l.sla_state === 'COMPLETED' ? 'Reopen' : 'Done'}
+                          {savingIds.has(l.id) ? 'Saving…' : l.sla_state === 'COMPLETED' ? 'Reopen' : 'Done'}
                         </button>
                       )}
                       {isQuotationUnlocked(l) && !frozen ? (
@@ -3053,7 +3180,7 @@ export function Leads() {
                           type="number"
                           min="2"
                           step={allowsOddCars(prodName(l, nameOf)) ? 1 : 2}
-                          disabled={savingId === l.id}
+                          disabled={savingIds.has(l.id)}
                           value={l.quantity_raw || ''}
                           placeholder="2"
                           title="Starts at 2. Odd or even for Puzzle, Pit Puzzle, Car Elevator, Shuttle, and ASRS. Even only for Two Post, Four Post, Pit Stack, and Tower."
@@ -3073,7 +3200,7 @@ export function Leads() {
                       {role === 'EMPLOYEE' && canEditProductCars(l) && !isFrozen(l) ? (
                         <select
                           className="input text-base w-full max-w-[12rem]"
-                          disabled={savingId === l.id}
+                          disabled={savingIds.has(l.id)}
                           value={l.product_id || ''}
                           onChange={(e) => saveProductCars(l, e.target.value, l.quantity_raw || '')}
                         >
@@ -3092,8 +3219,8 @@ export function Leads() {
                       ) : (<div className="space-y-2 pr-1 text-sm leading-5">{l.work_history?.length ? l.work_history.map((entry: any, index: number) => <div key={`category-${index}`} className="text-sm"><b>{index + 1}.</b> {entry.category || '—'}</div>) : (l.customer_review || '—')}</div>)}
                       {canEditWorkFields(l) && !isFrozen(l) && (isOutreachLocked(l)
                         ? <span className="inline-block mt-1 text-xs font-semibold text-emerald-700">{isConvertedLocked(l) ? '✓ Converted — cannot be edited' : '✓ Not interested — click Reopen for email and quotation'}</span>
-                        : <button type="button" className="btn-primary !px-2 text-sm mt-1" disabled={savingId === l.id || workFormIncomplete(draftFor(l), l)} onClick={() => saveLead(l)}>{savingId === l.id ? 'Saving…' : 'Save'}</button>)}
-                      {role === 'EMPLOYEE' && !isFrozen(l) && (followupForms[l.id] || []).map((form, index) => <div key={`category-${index}`} className="mt-2"><select className="input text-base" value={form.review} onChange={(e) => setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, review: e.target.value } : item) }))}><option value="">Select category…</option>{reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select><button type="button" className="btn-primary !px-2 text-sm mt-1" disabled={savingId === l.id || workFormIncomplete(form, l)} onClick={() => saveFollowup(l, index)}>{savingId === l.id ? 'Saving…' : `Save follow-up ${(l.work_history?.length || 1) + index + 1}`}</button></div>)}
+                        : <button type="button" className="btn-primary !px-2 text-sm mt-1" disabled={savingIds.has(l.id) || workFormIncomplete(draftFor(l), l)} onClick={() => saveLead(l)}>{savingIds.has(l.id) ? 'Saving…' : 'Save'}</button>)}
+                      {role === 'EMPLOYEE' && !isFrozen(l) && (followupForms[l.id] || []).map((form, index) => <div key={`category-${index}`} className="mt-2"><select className="input text-base" value={form.review} onChange={(e) => setFollowupForms((current) => ({ ...current, [l.id]: current[l.id].map((item, i) => i === index ? { ...item, review: e.target.value } : item) }))}><option value="">Select category…</option>{reviewOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select><button type="button" className="btn-primary !px-2 text-sm mt-1" disabled={savingIds.has(l.id) || workFormIncomplete(form, l)} onClick={() => saveFollowup(l, index)}>{savingIds.has(l.id) ? 'Saving…' : `Save follow-up ${(l.work_history?.length || 1) + index + 1}`}</button></div>)}
                     </td>
                     <td className="td align-top">
                       {canEditWorkFields(l) && !isFrozen(l) ? (
@@ -3147,7 +3274,7 @@ export function Leads() {
                             title={reminderUnlocked(draftFor(l), l) ? 'Optional reminder date' : 'Fill Category, Work Action and Remarks first'}
                             className="input text-base w-full min-w-0"
                             min={todayISO}
-                            disabled={isOutreachLocked(l) || savingId === l.id || !reminderUnlocked(draftFor(l), l)}
+                            disabled={isOutreachLocked(l) || savingIds.has(l.id) || !reminderUnlocked(draftFor(l), l)}
                             value={draftFor(l).reminderDate}
                             onChange={(e) => setDrafts((current) => ({ ...current, [l.id]: { ...draftFor(l), reminderDate: e.target.value } }))}
                           />
@@ -3164,7 +3291,7 @@ export function Leads() {
                                       type="button"
                                       title={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'}
                                       aria-label={entry.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'}
-                                      disabled={savingId === l.id}
+                                      disabled={savingIds.has(l.id)}
                                       onClick={(e) => { e.stopPropagation(); toggleEntryReminder(l, entry); }}
                                       className={`${tickBtn(!!entry.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}
                                     >
@@ -3183,7 +3310,7 @@ export function Leads() {
                                   type="button"
                                   title={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'}
                                   aria-label={l.reminder_done ? 'Mark reminder not done' : 'Mark reminder done'}
-                                  disabled={savingId === l.id}
+                                  disabled={savingIds.has(l.id)}
                                   onClick={(e) => { e.stopPropagation(); toggleLeadReminder(l); }}
                                   className={`${tickBtn(!!l.reminder_done)} !min-w-[44px] !min-h-[44px] !text-sm`}
                                 >
@@ -3221,9 +3348,9 @@ export function Leads() {
                             <span className="text-xs font-semibold text-emerald-700">✓ Done</span>
                           ) : (
                             <button type="button" data-reopen={l.sla_state === 'COMPLETED' ? '' : undefined} className={`btn-secondary !px-3 text-sm ${l.sla_state === 'COMPLETED' ? '!bg-amber-100 !text-amber-900 !border-amber-300 hover:!bg-amber-200' : '!bg-blue-600 !text-white !border-blue-600 hover:!bg-blue-700'}`}
-                              disabled={savingId === l.id}
+                              disabled={savingIds.has(l.id)}
                               onClick={() => saveLead(l, l.sla_state !== 'COMPLETED')}>
-                              {savingId === l.id ? 'Saving…' : l.sla_state === 'COMPLETED' ? 'Reopen' : 'Done'}
+                              {savingIds.has(l.id) ? 'Saving…' : l.sla_state === 'COMPLETED' ? 'Reopen' : 'Done'}
                             </button>
                           )}
                         </div>
@@ -4206,6 +4333,8 @@ export function ImportPage() {
   const [tab, setTab] = useState<'duplicates' | 'invalid' | 'ready'>('duplicates');
   const [importMasters, setImportMasters] = useState<any>(null);
   const [createdLeads, setCreatedLeads] = useState<Array<{ lead_id?: string; enquiry_number: string; customer_name: string }>>([]);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
   const errMsg = (e: any) => {
     if (e?.code === 'ECONNABORTED') return 'The import took too long for the page to wait. Refresh Leads — the rows may already be saved.';
     const detail = e?.response?.data?.detail;
@@ -4261,7 +4390,9 @@ export function ImportPage() {
       if (started?.status === 'IMPORTING') {
         for (let i = 0; i < 900; i += 1) {
           await new Promise((resolve) => setTimeout(resolve, 2000));
+          if (!mountedRef.current) return;
           const { data: status } = await api.get(`/import/${batchId}/status`, { timeout: 30000 });
+          if (!mountedRef.current) return;
           data = status;
           setImportProgress(`Importing… ${status.imported || 0} / ${status.total || res.total || '?'} saved`);
           if (status.status === 'DONE' || status.status === 'FAILED') break;
@@ -4284,7 +4415,8 @@ export function ImportPage() {
       setImportProgress('');
       loadBatches();
       if ((data.errors || []).length) setTab(data.errors.some((x: any) => x.reason === 'DUPLICATE') ? 'duplicates' : 'invalid');
-    } catch (e: any) { setError(errMsg(e)); } finally { setConfirming(false); setImportProgress(''); }
+    } catch (e: any) { if (mountedRef.current) setError(errMsg(e)); }
+    finally { if (mountedRef.current) { setConfirming(false); setImportProgress(''); } }
   };
 
   const pickFile = (f: File | null) => {
@@ -4817,6 +4949,7 @@ export function Reports() {
   const [detailedErr, setDetailedErr] = useState('');
   /** Background PDF export (large reports): job id + last polled status. */
   const [exportJobId, setExportJobId] = useState('');
+  const exportInFlight = useRef(false);
   const [exportStatus, setExportStatus] = useState<{ status: string; progress: number; error: string; filename: string } | null>(null);
   /** Error setter of the tab that queued the export, so results show on that tab. */
   const exportErrSetter = useRef<((s: string) => void) | null>(null);
@@ -5036,6 +5169,11 @@ export function Reports() {
 
   /** Queue a report PDF in the background; progress is polled and auto-downloaded. */
   const startExport = async (kind: ReportKind, params: Record<string, string>, setErr: (s: string) => void) => {
+    if (exportInFlight.current) {
+      setErr('A PDF export is already running — wait for it to finish.');
+      return;
+    }
+    exportInFlight.current = true;
     setErr(''); setExportStatus(null); setPdfBusy(true);
     exportErrSetter.current = setErr;
     try {
@@ -5043,8 +5181,10 @@ export function Reports() {
       setExportJobId(data.job.id);
       setExportStatus(data.job);
     } catch (e: any) {
+      exportInFlight.current = false;
+      setPdfBusy(false);
       setErr(apiErr(e, 'Could not queue the PDF export'));
-    } finally { setPdfBusy(false); }
+    }
   };
 
   const downloadPdf = async (
@@ -5083,6 +5223,8 @@ export function Reports() {
         if (cancelled) return;
         setExportStatus(data);
         if (data.status === 'ready') {
+          exportInFlight.current = false;
+          setPdfBusy(false);
           setExportJobId('');
           try {
             await downloadReport(`/reports/exports/${exportJobId}/download`, data.filename || 'report.pdf');
@@ -5094,12 +5236,16 @@ export function Reports() {
           return;
         }
         if (data.status === 'failed') {
+          exportInFlight.current = false;
+          setPdfBusy(false);
           setExportJobId('');
           reportErr(data.error || 'PDF export failed');
           return;
         }
       } catch (e: any) {
         if (cancelled) return;
+        exportInFlight.current = false;
+        setPdfBusy(false);
         setExportJobId('');
         reportErr(apiErr(e, 'Could not check the PDF export'));
         return;

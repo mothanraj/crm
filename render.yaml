@@ -8,6 +8,8 @@ services:
     healthCheckPath: /health
     preDeployCommand: alembic upgrade head && python -m app.db.seed
     envVars:
+      - key: ENVIRONMENT
+        value: production
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET

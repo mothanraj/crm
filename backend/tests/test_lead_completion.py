@@ -11,7 +11,7 @@ from app.schemas import StatusChange
 REMINDER = date.today() + timedelta(days=3)
 
 
-@pytest.mark.parametrize("status_name", ["In Followup", "Converted", "Not Interested"])
+@pytest.mark.parametrize("status_name", ["In Followup", "Converted", "Not Interested", "Not Interested/Spam"])
 @pytest.mark.parametrize("previous,target,changed,recorded", [
     ("PENDING", "COMPLETED", False, False),
     ("COMPLETED", "COMPLETED", False, False),
@@ -32,7 +32,9 @@ def test_completion_preserves_history_but_new_work_is_recorded(status_name, prev
     with patch.object(leads, "_owned_lead", return_value=lead), patch.object(leads, "change_status"):
         result = leads.set_status(lead.id, body, db, user)
     assert result["activity_recorded"] is recorded
-    assert result["sla_state"] == target
+    # Converted stays locked/completed; Not Interested and other statuses can reopen.
+    expected_sla = "COMPLETED" if status_name == "Converted" and previous == "COMPLETED" and target == "PENDING" else target
+    assert result["sla_state"] == expected_sla
     assert db.add.call_count == int(recorded)
     db.commit.assert_called_once()
 

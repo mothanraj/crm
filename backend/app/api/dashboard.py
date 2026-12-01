@@ -18,10 +18,10 @@ from app.models import DailyRemark, DailyTileOverride, Lead, LeadActivity, LeadA
 from app.schemas import DailyRemarkIn, DailyRemarkUpdate, DailyTileIn
 from app.services.normalize import CANONICAL_PRODUCTS, CANONICAL_SOURCES, canonical_source
 from app.services.pricing import PRODUCT_PRICES, calc_lead_value, price_for_product
-from app.services.ttl_cache import TTLCache
+from app.services.ttl_cache import TTLCache, register
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
-_EMPLOYEE_DASHBOARD_CACHE = TTLCache(ttl_seconds=60, maxsize=512)
+_EMPLOYEE_DASHBOARD_CACHE = register(TTLCache(ttl_seconds=60, maxsize=512))
 
 # Status buckets used by Excel Details Report / Live Dashboard
 STATUS_PROSPECT = "A - Prospect"

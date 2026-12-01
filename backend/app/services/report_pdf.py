@@ -1645,3 +1645,68 @@ def build_quotation_pdf(payload: dict) -> bytes:
 
     doc.build(story, onFirstPage=page_header, onLaterPages=page_header)
     return buffer.getvalue()
+
+
+def build_lead_grid_pdf(headers, rows, filters=None, title="Leads") -> bytes:
+    """Landscape PDF of the Leads table grid supplied by the browser.
+
+    Column widths are weighted by header type so long text (remarks, customer
+    details) gets more room than narrow transactional columns. Every cell is
+    escaped and line-wrapped; an oversized cell is truncated so a single row
+    can never exceed one page.
+    """
+    buffer = BytesIO()
+    width, height = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=(width, height), leftMargin=14, rightMargin=14,
+        topMargin=110, bottomMargin=36, title=title, author="ESTAR Engineers Pvt Ltd",
+    )
+    generated = datetime.now().strftime("%d %b %Y")
+    logo = _brand_logo()
+    logo_iw, logo_ih = logo.getSize()
+    page_header = _page_header_fn(logo, logo_iw, logo_ih, title, generated, width, height, doc)
+
+    cell = ParagraphStyle("grid_cell", fontName="Helvetica", fontSize=6, leading=7.5,
+                          alignment=0, splitLongWords=1, wordWrap=None)
+    header = ParagraphStyle("grid_header", parent=cell, fontName="Helvetica-Bold",
+                            textColor=colors.white, alignment=1)
+    meta = ParagraphStyle("grid_meta", fontName="Helvetica", fontSize=9, leading=12,
+                          alignment=1, textColor=colors.HexColor("#334155"))
+
+    def pdf_safe(value) -> str:
+        # Helvetica is WinAnsi: rupees and star glyphs are not representable.
+        return str(value if value is not None else "").replace("₹", "Rs.").replace("★", "*").replace("☆", "-")
+
+    def lines(value) -> str:
+        text = _pdf_text(pdf_safe(value))
+        if len(text) > 600:
+            text = text[:600] + "... (truncated)"
+        return "<br/>".join(escape(part) for part in text.split("\n"))
+
+    story = []
+    if filters:
+        story.append(Paragraph(escape(_pdf_text(pdf_safe("Filters: " + "  ·  ".join(str(f) for f in filters)))), meta))
+        story.append(Spacer(1, 6))
+    table_rows = [[Paragraph(escape(_pdf_text(pdf_safe(h))), header) for h in headers]]
+    for row in rows:
+        table_rows.append([Paragraph(lines(value), cell) for value in row])
+
+    weights = []
+    for name in headers:
+        label = str(name).lower()
+        if any(key in label for key in ("remarks", "customer", "email", "product", "progress", "category")):
+            weights.append(1.6)
+        elif any(key in label for key in ("cars", "status", "source", "employee", "quotation form")):
+            weights.append(0.9)
+        else:
+            weights.append(1.0)
+    scale = (width - 28) / sum(weights)
+    table = Table(table_rows, colWidths=[w * scale for w in weights], repeatRows=1, hAlign="CENTER")
+    style = _data_table_style(SLATE)
+    style.add("FONTSIZE", (0, 1), (-1, -1), 6)
+    style.add("VALIGN", (0, 0), (-1, -1), "TOP")
+    table.setStyle(style)
+    story.append(table)
+
+    doc.build(story, onFirstPage=page_header, onLaterPages=page_header)
+    return buffer.getvalue()

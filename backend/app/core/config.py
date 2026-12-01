@@ -5,9 +5,18 @@ class Settings(BaseSettings):
     # Ignore leftover .env keys (e.g. old SHEETS_* after Google Sheets removal).
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    ENVIRONMENT: str = "development"
     DATABASE_URL: str = "postgresql+psycopg://crm:crm@localhost:5432/crm"
     JWT_SECRET: str = "change-me"
     JWT_ALGORITHM: str = "HS256"
+    # Per-IP budgets for the two unauthenticated auth endpoints.
+    RATE_LIMIT_LOGIN_PER_MINUTE: int = 10
+    RATE_LIMIT_REFRESH_PER_MINUTE: int = 30
+    # Sized for Supabase Session pooler by default; raise only if the pooler
+    # plan supports more concurrent clients.
+    DB_POOL_SIZE: int = 3
+    DB_MAX_OVERFLOW: int = 2
+    DB_STATEMENT_TIMEOUT_MS: int = 30000
     ACCESS_TOKEN_MINUTES: int = 60
     REFRESH_TOKEN_DAYS: int = 7
     ADMIN_EMAIL: str = "admin@crm.local"

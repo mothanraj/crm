@@ -222,7 +222,7 @@ def free_employees(db: Session) -> list[User]:
     return [u for u in eligible_employees(db) if loads.get(u.id, 0) < limit]
 
 
-def choose_next_employee(db: Session, *, ignore_limit: bool = False) -> User | None:
+def choose_next_employee(db: Session, *, ignore_limit: bool = False, state=None) -> User | None:
     """Next employee in the round-robin.
 
     By default only employees under the open-lead limit are eligible.
@@ -235,7 +235,7 @@ def choose_next_employee(db: Session, *, ignore_limit: bool = False) -> User | N
     free = all_emps if ignore_limit else free_employees(db)
     if not free:
         return None
-    st = db.query(AssignmentState).first()
+    st = state if state is not None else db.query(AssignmentState).first()
     all_ids = [u.id for u in all_emps]
     free_ids = {u.id for u in free}
     last_id = st.last_employee_id if st else None
@@ -264,14 +264,16 @@ def auto_assign(db: Session, lead: Lead, by: User | None = None, *, ignore_limit
     """Round-robin among employees. Leave pending only when no employee exists."""
     if lead.primary_employee_id:
         return None
-    chosen = choose_next_employee(db, ignore_limit=ignore_limit)
-    if not chosen:
-        return None
+    # Take the pointer lock *before* reading capacity so concurrent assignments
+    # cannot pick the same employee and exceed OPEN_LEAD_LIMIT.
     st = db.query(AssignmentState).with_for_update().first()
     if not st:
         st = AssignmentState()
         db.add(st)
         db.flush()
+    chosen = choose_next_employee(db, ignore_limit=ignore_limit, state=st)
+    if not chosen:
+        return None
     st.last_employee_id = chosen.id
     assign(db, lead, chosen, role="PRIMARY", by=by)
     return chosen

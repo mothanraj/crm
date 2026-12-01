@@ -1,6 +1,12 @@
+import { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
 import { AppShell } from '../layouts/AppShell';
-import { Analytics, CreateLead, Dashboard, EmployeeDailyReport, EmployeeDashboard, EmployeeLeads, EmployeeReport, EmployeesPage, ImportPage, LeadDetail, Leads, Login, NotificationsPage, ReassignmentsPage, ReportHistory, Reports } from '../pages';
+import { Dashboard, EmployeeDashboard, EmployeeLeads, EmployeeReport, EmployeesPage, ImportPage, LeadDetail, Leads, Login, NotificationsPage, ReassignmentsPage, ReportHistory, Reports } from '../pages';
+
+// Heavier, less frequently used pages load on demand.
+const Analytics = lazy(() => import('../pages/analytics').then((m) => ({ default: m.Analytics })));
+const CreateLead = lazy(() => import('../pages/createLead').then((m) => ({ default: m.CreateLead })));
+const EmployeeDailyReport = lazy(() => import('../pages/dailyReport').then((m) => ({ default: m.EmployeeDailyReport })));
 
 function Role({ children, roles }: { children: React.ReactElement; roles?: string[] }) {
   const token = localStorage.getItem('token');
@@ -26,6 +32,7 @@ function LoginGate() {
 export function AppRoutes() {
   return (
     <BrowserRouter>
+      <Suspense fallback={<div style={{ padding: 24 }}>Loading…</div>}>
       <Routes>
         <Route path="/login" element={<LoginGate />} />
         <Route element={<AppShell />}>
@@ -47,6 +54,7 @@ export function AppRoutes() {
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Route>
       </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }

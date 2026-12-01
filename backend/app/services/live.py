@@ -17,7 +17,14 @@ def bump() -> int:
     with _lock:
         _state["seq"] += 1
         _state["updated_at"] = datetime.now(timezone.utc).isoformat()
-        return _state["seq"]
+        seq = _state["seq"]
+    # Counters/dashboards must not stay stale for a full TTL after a write.
+    try:
+        from app.services.ttl_cache import invalidate_all
+        invalidate_all()
+    except Exception:
+        pass
+    return seq
 
 
 def state() -> dict:
