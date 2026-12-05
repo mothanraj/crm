@@ -5,7 +5,7 @@ import {
   ResponsiveContainer, Legend, LabelList,
 } from 'recharts';
 import { api } from '../services/api';
-import { Card, EmptyState, Modal, PageHeader, TableScroll, PROGRESS_HEX, PROGRESS_TILE_BG, PROGRESS_TILE_TEXT, CATEGORY_TILE_BG, CATEGORY_TILE_TEXT, categoryTileBg, categoryTileText, chartPercent, contrastText, fmtDMY, moneyCell, moneyHeader, SlaBadge, Spinner, StatusBadge } from '../components/ui';
+import { Card, EmptyState, Modal, PageHeader, TableScroll, PROGRESS_HEX, PROGRESS_TILE_BG, PROGRESS_TILE_TEXT, CATEGORY_TILE_BG, CATEGORY_TILE_TEXT, categoryTileBg, categoryTileText, chartPercent, contrastText, fmtDMY, moneyCell, moneyHeader, shortTick, SlaBadge, Spinner, StatusBadge } from '../components/ui';
 
 /** Shared bar label: percentage of the chart's total, drawn above the bar. */
 function pctLabel(dataKey: string, total: number, fontSize = 11) {
@@ -13,7 +13,7 @@ function pctLabel(dataKey: string, total: number, fontSize = 11) {
     <LabelList
       dataKey={dataKey}
       position="top"
-      formatter={(v: any) => chartPercent(v, total)}
+      formatter={(v: any) => (Number(v) > 0 ? chartPercent(v, total) : '')}
       style={{ fontSize, fill: '#3F443B', fontWeight: 700 }}
     />
   );
@@ -62,7 +62,7 @@ function DashboardPie({ rows }: { rows: { name: string; value: number }[] }) {
     <div className="absolute inset-0 flex flex-col">
       <div className="w-full flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
-          <PieChart margin={{ top: 8, right: 8, bottom: 8, left: 8 }}>
+          <PieChart margin={{ top: 12, right: 28, bottom: 8, left: 28 }}>
             <Pie
               data={rows}
               dataKey="value"
@@ -75,41 +75,52 @@ function DashboardPie({ rows }: { rows: { name: string; value: number }[] }) {
               labelLine={false}
               label={(props: any) => {
                 const { cx, cy, midAngle, innerRadius, outerRadius, percent, fill, index } = props;
-                const pct = chartPercent((percent ?? 0) * 100, 100);
-                if (pct === '0%') return null;
+                const pctNum = (percent ?? 0) * 100;
+                // Tiny slices would only stack labels on top of each other;
+                // their exact share is listed in the legend instead.
+                if (pctNum < 2) return null;
+                const pct = chartPercent(pctNum, 100);
                 const angle = -Number(midAngle) * RADIAN;
-                const small = (percent ?? 0) < 0.08;
-                // Stagger adjacent tiny slices across three rings so their
-                // outside labels don't sit on top of one another.
-                const ring = small ? (Number(index) || 0) % 3 : 0;
-                const radius = small
-                  ? Number(outerRadius) + 12 + ring * 14
-                  : Number(innerRadius) + (Number(outerRadius) - Number(innerRadius)) * 0.52;
-                const nudge = small ? (ring % 2 === 0 ? -9 : 9) : 0;
-                const x = Number(cx) + radius * Math.cos(angle);
-                const y = Number(cy) + radius * Math.sin(angle) + nudge;
-                const textFill = small ? '#3F443B' : contrastText(String(fill || ''));
-                if (!small) {
+                const cos = Math.cos(angle);
+                const sin = Math.sin(angle);
+                const outer = Number(outerRadius);
+                if (pctNum >= 6) {
+                  // Big enough to label inside the ring.
+                  const radius = Number(innerRadius) + (outer - Number(innerRadius)) * 0.52;
                   return (
-                    <text x={x} y={y} fill={textFill} textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700}>
+                    <text
+                      x={Number(cx) + radius * cos}
+                      y={Number(cy) + radius * sin}
+                      fill={contrastText(String(fill || ''))}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize={11}
+                      fontWeight={700}
+                    >
                       {pct}
                     </text>
                   );
                 }
-                // Tiny slices: draw the label outside with a short leader line.
-                const outer = Number(outerRadius);
-                const x1 = Number(cx) + outer * Math.cos(angle);
-                const y1 = Number(cy) + outer * Math.sin(angle);
-                const x2 = Number(cx) + (radius - 4) * Math.cos(angle);
-                const y2 = Number(cy) + (radius - 4) * Math.sin(angle) + nudge;
-                const right = Math.cos(angle) >= 0;
+                // 2–6%: draw the label outside with a short leader line,
+                // nudging neighbours apart vertically.
+                const nudge = (Number(index) || 0) % 2 === 0 ? -6 : 6;
+                const x2 = Number(cx) + (outer + 8) * cos;
+                const y2 = Number(cy) + (outer + 8) * sin + nudge;
+                const right = cos >= 0;
                 return (
                   <g>
-                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#9AA096" strokeWidth={1} />
+                    <line
+                      x1={Number(cx) + outer * cos}
+                      y1={Number(cy) + outer * sin}
+                      x2={x2}
+                      y2={y2}
+                      stroke="#9AA096"
+                      strokeWidth={1}
+                    />
                     <text
                       x={x2 + (right ? 3 : -3)}
                       y={y2}
-                      fill={textFill}
+                      fill="#3F443B"
                       textAnchor={right ? 'start' : 'end'}
                       dominantBaseline="central"
                       fontSize={10}
@@ -127,11 +138,14 @@ function DashboardPie({ rows }: { rows: { name: string; value: number }[] }) {
           </PieChart>
         </ResponsiveContainer>
       </div>
-      <ul className="mt-3 flex flex-wrap justify-center content-start gap-x-3 gap-y-1.5 px-1 shrink-0">
+      <ul className="mt-3 flex flex-wrap justify-center content-start gap-x-4 gap-y-1.5 px-1 shrink-0">
         {rows.map((e, i) => (
           <li key={e.name} title={e.name} className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-graphite-700">
             <span className="inline-block w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: COLORS[i % COLORS.length] }} />
             <span className="leading-tight break-words min-w-0">{e.name}</span>
+            <span className="shrink-0 tabular-nums text-graphite-500">
+              {Number(e.value).toLocaleString('en-IN')} · {chartPercent(e.value, total)}
+            </span>
           </li>
         ))}
       </ul>
@@ -642,11 +656,11 @@ export function Dashboard() {
               Status
             </div>
             <div className="flex-1 flex flex-col rounded-xl border border-sky-200 bg-sky-50/70 p-2 sm:p-2.5 md:p-3 shadow-sm">
-            <div className="grid grid-cols-3 gap-1.5 sm:gap-2 md:gap-3 h-full auto-rows-fr">
-              {tiles.map((t) => (
-                <div key={t.label} className={`${t.bg} ${t.text} rounded-lg px-1 py-2.5 sm:px-2 sm:py-3 shadow-sm text-center flex flex-col items-center justify-center min-h-[4.75rem] sm:min-h-[5.5rem]`}>
-                  <div className="text-[9px] sm:text-xs uppercase tracking-wide opacity-95 font-bold leading-tight break-words">{t.label}</div>
-                  <div className="text-xl sm:text-3xl font-bold mt-1 tabular-nums leading-none">{t.value}</div>
+            <div className="grid grid-cols-2 min-[400px]:grid-cols-3 gap-1.5 sm:gap-2 md:gap-3 h-full auto-rows-fr">
+              {tiles.map((t, i) => (
+                <div key={t.label} className={`${t.bg} ${t.text} rounded-lg px-1 py-2.5 sm:px-2 sm:py-3 shadow-sm text-center flex flex-col items-center justify-center min-h-[4.75rem] sm:min-h-[5.5rem] ${i === tiles.length - 1 ? 'col-span-2 min-[400px]:col-span-1' : ''}`}>
+                  <div className="text-[10px] sm:text-xs uppercase tracking-wide opacity-95 font-bold leading-[1.15] break-words text-balance">{t.label}</div>
+                  <div className="text-2xl sm:text-3xl font-bold mt-1 tabular-nums leading-none">{t.value}</div>
                 </div>
               ))}
             </div>
@@ -660,9 +674,9 @@ export function Dashboard() {
             <div className="grid grid-cols-2 gap-1.5 sm:gap-2 md:gap-3 h-full auto-rows-fr">
               {categoryTiles.map((t) => (
                 <div key={t.label} className={`${t.bg} ${t.text} rounded-lg px-1 py-2.5 sm:px-2 sm:py-3 shadow-sm text-center flex flex-col items-center justify-center min-h-[5.25rem] sm:min-h-[6.5rem]`}>
-                  <div className="text-[9px] sm:text-xs uppercase tracking-wide opacity-95 font-bold leading-tight break-words px-0.5">{t.label}</div>
-                  <div className="text-xl sm:text-3xl font-bold mt-1 tabular-nums leading-none">{t.value}</div>
-                  <div className="text-xs sm:text-sm font-semibold tabular-nums mt-1 leading-tight">{t.hint}</div>
+                  <div className="text-[10px] sm:text-xs uppercase tracking-wide opacity-95 font-bold leading-[1.15] break-words text-balance px-0.5">{t.label}</div>
+                  <div className="text-2xl sm:text-3xl font-bold mt-1 tabular-nums leading-none">{t.value}</div>
+                  <div className="text-[11px] sm:text-sm font-semibold tabular-nums mt-1 leading-tight">{t.hint}</div>
                 </div>
               ))}
             </div>
@@ -744,9 +758,9 @@ export function Dashboard() {
         ) : (
           <div className="h-[280px] sm:h-80">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={leadValueByProduct} margin={{ top: 20, right: 12, left: 8, bottom: 64 }}>
+              <BarChart data={leadValueByProduct} margin={{ top: 20, right: 12, left: 8, bottom: 8 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="product" interval="preserveStartEnd" angle={-28} textAnchor="end" height={70} tick={{ fontSize: 10 }} />
+                <XAxis dataKey="product" interval="preserveStartEnd" angle={-28} textAnchor="end" height={70} tick={{ fontSize: 10 }} tickFormatter={(v) => shortTick(v, 16)} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `₹${Number(v).toLocaleString('en-IN', { notation: 'compact' })}`} width={52} />
                 <Tooltip formatter={(v: any) => inr(v)} />
                 <Bar dataKey="lead_value" name="Lead Value" fill="#3F6212" radius={[4, 4, 0, 0]}>
@@ -994,7 +1008,7 @@ export function EmployeeDashboard() {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 md:gap-3 auto-rows-fr">
           {progressTiles.map((t) => (
             <div key={t.label} className={`${t.bg} ${t.text} rounded-lg w-full h-full min-h-[5rem] sm:min-h-[7rem] lg:min-h-[8.25rem] px-1.5 py-2.5 sm:px-3 sm:py-4 shadow-sm text-center flex flex-col items-center justify-center`}>
-              <div className="text-[10px] sm:text-sm uppercase tracking-wide opacity-95 font-bold leading-tight break-words">{t.label}</div>
+              <div className="text-[11px] sm:text-sm uppercase tracking-wide opacity-95 font-bold leading-tight break-words">{t.label}</div>
               <div className="text-2xl sm:text-4xl font-bold mt-1 sm:mt-1.5 tabular-nums leading-none">{mixCount(t.label, '')}</div>
             </div>
           ))}
@@ -4809,7 +4823,7 @@ function BarCard({ title, data, x, y, onDownload }: {
       {rows.length === 0 ? <EmptyState title="No data" /> : (
         <div className="h-80">
           <ResponsiveContainer>
-            <BarChart data={rows} margin={{ top: 20, right: 12, left: 8, bottom: 72 }}>
+            <BarChart data={rows} margin={{ top: 20, right: 12, left: 8, bottom: 8 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
               <XAxis
                 dataKey={x}
@@ -4819,6 +4833,7 @@ function BarCard({ title, data, x, y, onDownload }: {
                 textAnchor="end"
                 height={70}
                 tick={{ fontSize: 10 }}
+                tickFormatter={(v) => shortTick(v, 16)}
               />
               <YAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
               <Tooltip />
@@ -5551,9 +5566,9 @@ export function Reports() {
                 {lvProducts.every((r: any) => !r.lead_value) ? <EmptyState title="No lead value in this range" /> : (
                   <div className="h-72">
                     <ResponsiveContainer>
-                      <BarChart data={lvProducts} margin={{ top: 20, right: 8, left: 0, bottom: 56 }}>
+                      <BarChart data={lvProducts} margin={{ top: 20, right: 8, left: 0, bottom: 8 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="product" interval="preserveStartEnd" angle={-25} textAnchor="end" height={60} tick={{ fontSize: 11 }} />
+                        <XAxis dataKey="product" interval="preserveStartEnd" angle={-25} textAnchor="end" height={60} tick={{ fontSize: 11 }} tickFormatter={(v) => shortTick(v, 16)} />
                         <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `₹${Number(v).toLocaleString('en-IN', { notation: 'compact' })}`} />
                         <Tooltip formatter={(v: any) => inr(v)} />
                         <Bar dataKey="lead_value" name="Lead Value" fill="#3F6212" radius={[4, 4, 0, 0]}>
@@ -5569,9 +5584,9 @@ export function Reports() {
                 {lvSources.every((r: any) => !r.lead_value) ? <EmptyState title="No source lead value in this range" /> : (
                   <div className="h-72">
                     <ResponsiveContainer>
-                      <BarChart data={lvSources} margin={{ top: 20, right: 8, left: 0, bottom: 56 }}>
+                      <BarChart data={lvSources} margin={{ top: 20, right: 8, left: 0, bottom: 8 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="source" interval="preserveStartEnd" angle={-25} textAnchor="end" height={60} tick={{ fontSize: 11 }} />
+                        <XAxis dataKey="source" interval="preserveStartEnd" angle={-25} textAnchor="end" height={60} tick={{ fontSize: 11 }} tickFormatter={(v) => shortTick(v, 16)} />
                         <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `₹${Number(v).toLocaleString('en-IN', { notation: 'compact' })}`} />
                         <Tooltip formatter={(v: any) => inr(v)} />
                         <Bar dataKey="lead_value" name="Lead Value" fill="#0e7490" radius={[4, 4, 0, 0]}>
@@ -5608,7 +5623,7 @@ export function Reports() {
               {lvPeriod.length === 0 ? <EmptyState title="No dated leads in this range" /> : (
                 <div className="h-72">
                   <ResponsiveContainer>
-                    <BarChart data={lvPeriod} margin={{ top: 20, right: 8, left: 0, bottom: 40 }}>
+                    <BarChart data={lvPeriod} margin={{ top: 20, right: 8, left: 0, bottom: 8 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                       <XAxis dataKey="label" interval="preserveStartEnd" angle={-20} textAnchor="end" height={50} tick={{ fontSize: 11 }} />
                       <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `₹${Number(v).toLocaleString('en-IN', { notation: 'compact' })}`} />
@@ -5804,14 +5819,12 @@ export function Reports() {
               {!(details?.rows || []).some((r: any) => r.total > 0) ? <EmptyState title="No source data to chart" /> : (
                 <div className="h-80">
                   <ResponsiveContainer>
-                    <BarChart data={(details?.rows || []).filter((r: any) => r.total > 0)} margin={{ top: 22, right: 8, left: 0, bottom: 48 }}>
+                    <BarChart data={(details?.rows || []).filter((r: any) => r.total > 0)} margin={{ top: 22, right: 8, left: 0, bottom: 8 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="source" interval="preserveStartEnd" angle={-20} textAnchor="end" height={56} tick={{ fontSize: 10 }} />
+                      <XAxis dataKey="source" interval="preserveStartEnd" angle={-20} textAnchor="end" height={56} tick={{ fontSize: 10 }} tickFormatter={(v) => shortTick(v, 14)} />
                       <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                      <Tooltip /><Legend />
-                      <Bar dataKey="total" fill="#1e3a5f" name="Total Leads" radius={[4, 4, 0, 0]}>
-                        {pctLabel('total', (details?.rows || []).reduce((s: number, r: any) => s + (Number(r.total) || 0), 0), 10)}
-                      </Bar>
+                      <Tooltip /><Legend wrapperStyle={{ fontSize: 11 }} iconSize={10} />
+                      <Bar dataKey="total" fill="#1e3a5f" name="Total Leads" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="in_followup" fill={PROGRESS_HEX['In Followup']} name="In Followup" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="meeting" fill={PROGRESS_HEX.Meeting} name="Meeting" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="site_visit" fill={PROGRESS_HEX['Site Visit']} name="Site Visit" radius={[4, 4, 0, 0]} />
@@ -6041,12 +6054,10 @@ export function Reports() {
                   <ResponsiveContainer>
                     <BarChart data={monthlyRows} margin={{ top: 22, right: 8, left: 0, bottom: 8 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
-                      <Tooltip /><Legend />
-                      <Bar dataKey="leads" fill="#1e3a5f" name="Total Leads" radius={[4, 4, 0, 0]}>
-                        {pctLabel('leads', monthlyRows.reduce((s: number, r: any) => s + (Number(r.leads) || 0), 0), 10)}
-                      </Bar>
+                      <XAxis dataKey="month" tick={{ fontSize: 11 }} minTickGap={12} interval="preserveStartEnd" />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <Tooltip /><Legend wrapperStyle={{ fontSize: 11 }} iconSize={10} />
+                      <Bar dataKey="leads" fill="#1e3a5f" name="Total Leads" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="in_followup" fill={PROGRESS_HEX['In Followup']} name="In Followup" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="meeting" fill={PROGRESS_HEX.Meeting} name="Meeting" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="site_visit" fill={PROGRESS_HEX['Site Visit']} name="Site Visit" radius={[4, 4, 0, 0]} />
@@ -6443,41 +6454,70 @@ export function EmployeesPage() {
         {items.length === 0 ? (
           <EmptyState title="No employees yet" hint="Create the first employee above." />
         ) : (
-          <TableScroll minWidthClass="min-w-[640px]">
-            <table className="w-full">
-              <thead className="bg-graphite-50">
-                <tr>
-                  <th className="th sticky left-0 z-10 bg-graphite-50">Name</th>
-                  <th className="th">Email</th>
-                  <th className="th">Phone</th>
-                  <th className="th">Status</th>
-                  <th className="th text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((emp) => (
-                  <tr key={emp.id} className="hover:bg-graphite-50">
-                    <td className="td sticky left-0 z-10 bg-white font-medium"><button type="button" className="tap-target text-brand-700 hover:underline font-semibold" onClick={() => viewEmployeeLeads(emp)}>{emp.name}</button></td>
-                    <td className="td break-all [overflow-wrap:anywhere]">{emp.email}</td>
-                    <td className="td">{emp.phone || '—'}</td>
-                    <td className="td">
-                      <span className={`text-xs font-medium ${emp.is_active ? 'text-[#2F9E44]' : 'text-graphite-400'}`}>
-                        {emp.is_active ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                    <td className="td text-right space-x-2 whitespace-nowrap">
-                      <button type="button" className="btn-secondary !px-2.5 text-sm" onClick={() => { setResetId(emp.id); setResetPw(''); setError(''); setOk(''); }}>
-                        Reset password
-                      </button>
-                      <button type="button" className="btn-secondary !px-2.5 text-sm" onClick={() => toggleActive(emp)}>
-                        {emp.is_active ? 'Deactivate' : 'Activate'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableScroll>
+          <>
+            {/* Mobile: stacked cards, no sideways scrolling */}
+            <div className="md:hidden space-y-3">
+              {items.map((emp) => (
+                <div key={`m-${emp.id}`} className="rounded-xl border border-graphite-200 p-3 shadow-sm min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <button type="button" className="min-w-0 text-left font-semibold text-brand-700 hover:underline break-words" onClick={() => viewEmployeeLeads(emp)}>
+                      {emp.name}
+                    </button>
+                    <span className={`shrink-0 text-xs font-medium ${emp.is_active ? 'text-[#2F9E44]' : 'text-graphite-400'}`}>
+                      {emp.is_active ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-sm text-graphite-700 break-all [overflow-wrap:anywhere]">{emp.email}</div>
+                  <div className="text-sm text-graphite-600">{emp.phone || '—'}</div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" className="btn-secondary !px-2.5 text-sm" onClick={() => { setResetId(emp.id); setResetPw(''); setError(''); setOk(''); }}>
+                      Reset password
+                    </button>
+                    <button type="button" className="btn-secondary !px-2.5 text-sm" onClick={() => toggleActive(emp)}>
+                      {emp.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block">
+              <TableScroll minWidthClass="min-w-[640px]">
+                <table className="w-full">
+                  <thead className="bg-graphite-50">
+                    <tr>
+                      <th className="th sticky left-0 z-10 bg-graphite-50">Name</th>
+                      <th className="th">Email</th>
+                      <th className="th">Phone</th>
+                      <th className="th">Status</th>
+                      <th className="th text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((emp) => (
+                      <tr key={emp.id} className="hover:bg-graphite-50">
+                        <td className="td sticky left-0 z-10 bg-white font-medium"><button type="button" className="tap-target text-brand-700 hover:underline font-semibold" onClick={() => viewEmployeeLeads(emp)}>{emp.name}</button></td>
+                        <td className="td break-all [overflow-wrap:anywhere]">{emp.email}</td>
+                        <td className="td">{emp.phone || '—'}</td>
+                        <td className="td">
+                          <span className={`text-xs font-medium ${emp.is_active ? 'text-[#2F9E44]' : 'text-graphite-400'}`}>
+                            {emp.is_active ? 'Active' : 'Inactive'}
+                          </span>
+                        </td>
+                        <td className="td text-right space-x-2 whitespace-nowrap">
+                          <button type="button" className="btn-secondary !px-2.5 text-sm" onClick={() => { setResetId(emp.id); setResetPw(''); setError(''); setOk(''); }}>
+                            Reset password
+                          </button>
+                          <button type="button" className="btn-secondary !px-2.5 text-sm" onClick={() => toggleActive(emp)}>
+                            {emp.is_active ? 'Deactivate' : 'Activate'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableScroll>
+            </div>
+          </>
         )}
       </Card>
       {selectedEmployee && (

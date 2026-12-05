@@ -21,6 +21,12 @@ export function chartPercent(value: unknown, total: number): string {
   return `${Math.round(p)}%`;
 }
 
+/** Shorten a category axis tick so dense/rotated labels stay readable. */
+export function shortTick(value: unknown, max = 14): string {
+  const s = String(value ?? '');
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
 /** Readable label colour for a coloured slice/bar (light fills need dark text). */
 export function contrastText(hex: string): string {
   const m = String(hex || '').replace('#', '');

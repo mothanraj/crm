@@ -4,7 +4,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { api } from '../services/api';
-import { Card, CATEGORY_HEX, EmptyState, PageHeader, TableScroll, chartPercent, moneyCell, moneyHeader, Spinner } from '../components/ui';
+import { Card, CATEGORY_HEX, EmptyState, PageHeader, TableScroll, chartPercent, moneyCell, moneyHeader, shortTick, Spinner } from '../components/ui';
 
 const METRIC_IDS = new Set(['leads', 'lead_value', 'quotations', 'quotation_value']);
 
@@ -239,10 +239,19 @@ function GroupedColumnSection({
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={series} barCategoryGap="28%" barGap={3} margin={{ top: 22, right: 4, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                <XAxis dataKey="label" tick={{ fontSize: compact ? 11 : 10 }} minTickGap={16} interval="preserveStartEnd" />
-                <YAxis tick={{ fontSize: compact ? 11 : 10 }} allowDecimals={money} width={compact ? 36 : 52} />
-                <Tooltip formatter={(value: any) => [fmt(Number(value)), metricLabel]} />
-                <Legend wrapperStyle={{ fontSize: compact ? 9 : 11 }} iconSize={compact ? 8 : 14} />
+                <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={16} interval="preserveStartEnd" tickFormatter={(v) => shortTick(v, 14)} />
+                <YAxis
+                  tick={{ fontSize: 10 }}
+                  allowDecimals={money}
+                  width={compact ? 44 : 56}
+                  tickFormatter={(v: any) => {
+                    const n = Number(v) || 0;
+                    const text = n.toLocaleString('en-IN', { notation: 'compact', maximumFractionDigits: 1 });
+                    return money ? `₹${text}` : text;
+                  }}
+                />
+                <Tooltip formatter={(value: any, name: any) => [fmt(Number(value)), String(name || metricLabel)]} />
+                <Legend wrapperStyle={{ fontSize: compact ? 9 : 11, paddingTop: 4 }} iconSize={compact ? 8 : 14} />
                 {multi ? groupKeys.map((key, index) => (
                   <Bar
                     key={key}
@@ -250,9 +259,7 @@ function GroupedColumnSection({
                     name={key}
                     fill={seriesColor(key, index, groupBy)}
                     radius={[3, 3, 0, 0]}
-                  >
-                    {pctLabel(key)}
-                  </Bar>
+                  />
                 )) : (
                   <Bar dataKey="value" name={metricLabel} fill={color || '#1971C2'} radius={[4, 4, 0, 0]}>
                     {pctLabel('value')}
