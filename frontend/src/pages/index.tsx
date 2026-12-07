@@ -1904,26 +1904,26 @@ function QuotationFormModal({
       bodyClassName="!px-0 !py-0"
       header={
         <>
-          <div className="flex items-start justify-between gap-2 px-3 py-2 bg-[#2b579a] text-white shrink-0">
-            <div className="min-w-0 break-words">
-              <div className="text-sm font-semibold tracking-wide">Quotation — {editing ? 'Editing' : 'Preview'}</div>
+          <div className="flex flex-wrap items-start justify-between gap-2 px-3 py-2 bg-[#2b579a] text-white shrink-0">
+            <div className="min-w-0 w-full sm:w-auto sm:flex-1">
+              <div className="text-sm font-semibold tracking-wide break-words">Quotation — {editing ? 'Editing' : 'Preview'}</div>
               <div className="text-[11px] text-white/80 break-words">
                 {lead.enquiry_number} · REF {form.quotation_number || '…'} · {form.revision}
                 {dirty ? ' · unsaved changes' : ''}
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+            <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:shrink-0 sm:justify-end">
               {!editing ? (
-                <button type="button" className="min-h-[44px] px-3 text-sm bg-amber-400 hover:bg-amber-300 text-[#1e3a5f] font-semibold rounded whitespace-nowrap" disabled={busy} onClick={startEdit}>Edit</button>
+                <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-amber-400 hover:bg-amber-300 text-[#1e3a5f] font-semibold rounded whitespace-nowrap" disabled={busy} onClick={startEdit}>Edit</button>
               ) : null}
               {editing ? (
-                <button type="button" className="min-h-[44px] px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy || !leadDefaults} title="Copy product, cars, rate, customer name, address and city from the lead" onClick={() => void useCurrentLeadDetails()}>Use lead details</button>
+                <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy || !leadDefaults} title="Copy product, cars, rate, customer name, address and city from the lead" onClick={() => void useCurrentLeadDetails()}>Use lead details</button>
               ) : null}
-              <button type="button" className="min-h-[44px] px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy} onClick={() => void downloadPdf()}>{busy ? 'Working…' : (editing && dirty ? 'Save & PDF' : 'Download PDF')}</button>
+              <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy} onClick={() => void downloadPdf()}>{busy ? 'Working…' : (editing && dirty ? 'Save & PDF' : 'Download PDF')}</button>
               {editing ? (
-                <button type="button" className="min-h-[44px] px-3 text-sm bg-white text-[#2b579a] font-semibold rounded whitespace-nowrap" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button>
+                <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-white text-[#2b579a] font-semibold rounded whitespace-nowrap" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button>
               ) : null}
-              <button type="button" className="min-h-[44px] px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" onClick={onClose}>Close</button>
+              <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" onClick={onClose}>Close</button>
             </div>
           </div>
           <div className="px-3 py-2 bg-[#1e4a7a] text-[11px] text-white/90 font-sans shrink-0 break-words">
@@ -2015,7 +2015,8 @@ function QuotationFormModal({
                 <span>Pricing table {tableIndex + 1}</span>
                 {editing && <button type="button" className="rounded border border-red-300 px-2 py-0.5 text-red-600 hover:bg-red-50" title="Remove this table" aria-label={`Remove pricing table ${tableIndex + 1}`} onClick={() => set({ table_copies: Math.max(1, form.table_copies - 1) })}>×</button>}
               </div>}
-              <div className="no-scrollbar overflow-x-auto -mx-3 px-3">
+              <div className="table-scroll-hint font-sans">⇔ Swipe sideways to see all columns</div>
+              <div className="scroll-thin overflow-x-auto overscroll-x-contain -mx-3 px-3">
               <table className="w-full min-w-[520px] border-collapse text-base sm:text-[13px] mb-6" style={{ fontFamily: 'Helvetica, Arial, sans-serif' }}>
                 <thead>
                   <tr className="bg-[#1e3a5f] text-white">
@@ -2065,14 +2066,14 @@ function QuotationFormModal({
                           {editing && (
                             <button
                               type="button"
-                              className="text-slate-400 hover:text-red-600 leading-none"
+                              className="min-h-[44px] min-w-[44px] text-slate-400 hover:text-red-600 leading-none"
                               title="Remove row"
                               onClick={() => {
                                 setForm((cur) => ({ ...cur, extra_lines: cur.extra_lines.filter((_, i) => i !== index) }));
                                 setDirty(true);
                               }}
                             >
-                              ├ù
+                              ×
                             </button>
                           )}
                         </div>
@@ -2132,7 +2133,7 @@ function QuotationFormModal({
                       <td className="border border-slate-400 px-2 py-1" colSpan={5}>
                         <button
                           type="button"
-                          className="font-bold text-[#1e3a5f] px-1 leading-none text-lg"
+                          className="font-bold text-[#1e3a5f] px-3 py-2 min-h-[44px] leading-none text-lg"
                           title="Add a row"
                           onClick={() => {
                             setForm((cur) => ({
