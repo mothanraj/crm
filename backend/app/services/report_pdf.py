@@ -1380,9 +1380,17 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
         textColor=colors.HexColor("#334155"),
     )
 
-    def lines(text) -> str:
+    def lines(text, limit: int = 600, max_lines: int = 12) -> str:
+        # Cap pathological cells so a single row can never be taller than a
+        # page (ReportLab raises LayoutError for an unsplittable tall row).
         raw = _pdf_text(text)
-        return "<br/>".join(escape(part) for part in raw.split("\n"))
+        if len(raw) > limit:
+            raw = raw[:limit].rstrip() + " … (truncated)"
+        parts = raw.split("\n")
+        if len(parts) > max_lines:
+            parts = parts[:max_lines]
+            parts[-1] = parts[-1].rstrip() + " … (truncated)"
+        return "<br/>".join(escape(part) for part in parts)
 
     story = []
     story.append(Paragraph(title, heading))
@@ -1416,20 +1424,20 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
     rows = [[Paragraph(h, header) for h in headers]]
     for row in payload.get("rows") or []:
         rows.append([
-            Paragraph(escape(_pdf_text(row.get("enquiry_number"))), cell),
-            Paragraph(escape(_pdf_text(row.get("enquiry_date"))), cell),
-            Paragraph(escape(_pdf_text(row.get("customer_name"))), cell_left),
-            Paragraph(escape(_pdf_text(row.get("city"))), cell),
-            Paragraph(escape(_pdf_text(row.get("contact_number"))), cell),
-            Paragraph(escape(_pdf_text(row.get("email"))), cell_left),
-            Paragraph(escape(_pdf_text(row.get("cars"))), cell),
-            Paragraph(escape(_pdf_text(row.get("product"))), cell_left),
-            Paragraph(escape(_pdf_text(row.get("source"))), cell),
-            Paragraph(escape(_pdf_text(row.get("status"))), cell),
+            Paragraph(lines(row.get("enquiry_number")), cell),
+            Paragraph(lines(row.get("enquiry_date")), cell),
+            Paragraph(lines(row.get("customer_name")), cell_left),
+            Paragraph(lines(row.get("city")), cell),
+            Paragraph(lines(row.get("contact_number")), cell),
+            Paragraph(lines(row.get("email")), cell_left),
+            Paragraph(lines(row.get("cars")), cell),
+            Paragraph(lines(row.get("product")), cell_left),
+            Paragraph(lines(row.get("source")), cell),
+            Paragraph(lines(row.get("status")), cell),
             Paragraph(lines(row.get("progress")), cell_left),
             Paragraph(lines(row.get("category")), cell_left),
             Paragraph(lines(row.get("remarks")), cell_left),
-            Paragraph(escape(_pdf_text(row.get("employee"))), cell),
+            Paragraph(lines(row.get("employee")), cell),
             Paragraph(_inr(row.get("lead_value")) if row.get("lead_value") not in (None, "—", "") else "—", cell),
             Paragraph(_inr(row.get("quotation_value")) if row.get("quotation_value") not in (None, "—", "") else "—", cell),
         ])
@@ -1438,8 +1446,9 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
 
     usable = width - 28
     weights = [0.07, 0.06, 0.07, 0.04, 0.05, 0.08, 0.03, 0.07, 0.05, 0.05, 0.07, 0.07, 0.09, 0.06, 0.06, 0.07]
-    col_w = [usable * w for w in weights]
-    table = Table(rows, colWidths=col_w, repeatRows=1, hAlign="CENTER")
+    total_weight = sum(weights)
+    col_w = [usable * w / total_weight for w in weights]
+    table = Table(rows, colWidths=col_w, repeatRows=1, splitInRow=1, hAlign="CENTER")
     style = _centered_table_style(SLATE)
     style.add("FONTSIZE", (0, 1), (-1, -1), 6)
     style.add("TOPPADDING", (0, 0), (-1, -1), 4)
