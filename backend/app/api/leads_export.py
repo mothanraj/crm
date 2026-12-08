@@ -5,6 +5,7 @@ role-specific columns). It sends the finished grid here; this module only
 encodes that grid into an Excel workbook or a landscape PDF. Keeping the
 formatting in one place guarantees the download matches the on-screen table.
 """
+import re
 from io import BytesIO
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -24,6 +25,7 @@ MAX_ROWS = 10000
 MAX_COLS = 40
 MAX_CELL = 2000
 MAX_FILTERS = 20
+_ILLEGAL_XLSX_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 class LeadGridExport(BaseModel):
@@ -37,6 +39,8 @@ class LeadGridExport(BaseModel):
 def _safe_cell(value) -> str:
     """Keep pasted values literal (Excel would otherwise evaluate a formula)."""
     text = "" if value is None else str(value)
+    # openpyxl refuses control characters; drop them instead of failing the export.
+    text = _ILLEGAL_XLSX_CHARS.sub("", text)
     if len(text) > MAX_CELL:
         text = text[:MAX_CELL] + "... (truncated)"
     if text[:1] in ("=", "+", "@") or (text[:1] == "-" and (not text[1:2] or text[1] not in "0123456789")):

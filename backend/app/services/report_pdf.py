@@ -111,20 +111,15 @@ def _pdf_text(value) -> str:
 
 
 def _inr(n) -> str:
-    try:
-        v = int(round(float(n or 0)))
-    except (TypeError, ValueError):
-        return "—"
-    # Whole rupees only — no paise / .00
-    s = f"{v:,}"
-    return f"Rs. {s}"
+    """Whole rupees with Indian digit grouping, matching the webpage cells."""
+    grouped = _inr_group(n)
+    return "—" if grouped == "—" else f"Rs. {grouped}"
 
 
 def _inr_group(n) -> str:
     """Whole rupees with Indian digit grouping, like the webpage money cells.
 
-    ``_inr`` keeps the plain 3-digit grouping used by the other reports; the
-    Lead Value Report prints exactly what its page table prints (32,33,50,000).
+    Returns the grouped digits only (no ``Rs.``); ``_inr`` adds the prefix.
     """
     try:
         v = int(round(float(n or 0)))
@@ -1602,6 +1597,14 @@ def build_quotation_pdf(payload: dict) -> bytes:
         textColor=colors.HexColor("#334155"),
     )
 
+    def cell_text(value, limit: int = 300) -> str:
+        # WinAnsi-safe text, capped so one long value cannot make a row taller
+        # than the page (ReportLab raises LayoutError for that).
+        raw = _pdf_text(value)
+        if len(raw) > limit:
+            raw = raw[:limit].rstrip() + " … (truncated)"
+        return escape(raw)
+
     story = []
     story.append(Paragraph(title, heading))
     rng = (
@@ -1620,12 +1623,12 @@ def build_quotation_pdf(payload: dict) -> bytes:
     for row in payload.get("rows") or []:
         rows.append([
             Paragraph(str(row.get("sno") or ""), cell),
-            Paragraph(escape(str(row.get("ref") or "—")), cell),
-            Paragraph(escape(str(row.get("date") or "—")), cell),
-            Paragraph(escape(str(row.get("enquiry_number") or "—")), cell),
-            Paragraph(escape(str(row.get("customer_name") or "—")), cell),
-            Paragraph(escape(str(row.get("state") or "—")), cell),
-            Paragraph(escape(str(row.get("parking_type") or "—")), cell),
+            Paragraph(cell_text(row.get("ref")), cell),
+            Paragraph(cell_text(row.get("date")), cell),
+            Paragraph(cell_text(row.get("enquiry_number")), cell),
+            Paragraph(cell_text(row.get("customer_name")), cell),
+            Paragraph(cell_text(row.get("state")), cell),
+            Paragraph(cell_text(row.get("parking_type")), cell),
             Paragraph("—" if row.get("units") is None else str(row.get("units")), cell),
             Paragraph(_inr(row.get("order_value_excl_gst")), cell),
             Paragraph(_inr(row.get("gst")), cell),
@@ -1648,7 +1651,7 @@ def build_quotation_pdf(payload: dict) -> bytes:
     # Slightly tighter REF; more room for Grand Total
     weights = [0.04, 0.15, 0.07, 0.11, 0.10, 0.07, 0.10, 0.06, 0.10, 0.07, 0.13]
     col_w = [usable * w for w in weights]
-    table = Table(rows, colWidths=col_w, repeatRows=1, hAlign="CENTER")
+    table = Table(rows, colWidths=col_w, repeatRows=1, splitInRow=1, hAlign="CENTER")
     table.setStyle(_centered_table_style(AMBER))
     story.append(table)
 
