@@ -180,6 +180,7 @@ def _detailed_lead_filters(
     search: str = "",
     status: str = "",
     source: str = "",
+    employee: str = "",
     customer_review: str = "",
     sla: str = "",
     starred: str = "",
@@ -193,6 +194,7 @@ def _detailed_lead_filters(
         "search": (search or "").strip(),
         "status": _parse_uuid(status, "status"),
         "source": _parse_uuid(source, "source"),
+        "employee": _parse_uuid(employee, "employee"),
         "customer_review": (customer_review or "").strip(),
         "sla": sla,
         "starred": (starred or "").strip().lower() in ("1", "true", "yes"),
@@ -1970,6 +1972,7 @@ def build_report_payload(db: Session, u: User, report_type: str, params: dict) -
             search=params.get("search", ""),
             status=params.get("status", ""),
             source=params.get("source", ""),
+            employee=params.get("employee", ""),
             customer_review=params.get("customer_review", ""),
             sla=params.get("sla", ""),
             starred=params.get("starred", ""),
@@ -2412,6 +2415,7 @@ def _detailed_leads_payload(
     search = str(lf.get("search") or "").strip()
     status_id = lf.get("status")
     source_id = lf.get("source")
+    employee_id = lf.get("employee")
     customer_review = str(lf.get("customer_review") or "").strip()
     sla = str(lf.get("sla") or "").strip()
     starred = bool(lf.get("starred"))
@@ -2436,6 +2440,8 @@ def _detailed_leads_payload(
         filters.append(Lead.status_id == status_id)
     if source_id:
         filters.append(Lead.source_id == source_id)
+    if employee_id:
+        filters.append(Lead.primary_employee_id == employee_id)
     if customer_review:
         filters.append(Lead.customer_review == customer_review)
     if sla == "NOT_INTERESTED":
@@ -2555,6 +2561,10 @@ def _detailed_filter_labels(db: Session, lf: dict) -> dict:
     if source_id:
         row = db.query(LeadSource.name).filter(LeadSource.id == source_id).first()
         labels["source"] = row[0] if row else str(source_id)
+    employee_id = lf.get("employee")
+    if employee_id:
+        row = db.query(User.name).filter(User.id == employee_id).first()
+        labels["employee"] = row[0] if row else str(employee_id)
     if lf.get("customer_review"):
         labels["category"] = lf["customer_review"]
     sla = str(lf.get("sla") or "").strip()
