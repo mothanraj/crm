@@ -4884,6 +4884,7 @@ type LeadFilters = {
   search: string;
   status: string;
   source: string;
+  employee: string;
   customer_review: string;
   sla: string;
   starred: string;
@@ -4894,6 +4895,7 @@ const LEAD_FILTER_LABELS: Record<string, string> = {
   search: 'Search',
   status: 'Status',
   source: 'Source',
+  employee: 'Employee',
   category: 'Category',
   lead_status: 'Lead status',
   starred: 'Starred',
@@ -4909,7 +4911,7 @@ export function Reports() {
     mode: 'custom', month: defaultMonth, week: defaultWeek, year: defaultYear, fromDate: '', toDate: '',
   });
   const emptyLeadFilters = (): LeadFilters => ({
-    search: '', status: '', source: '', customer_review: '', sla: '', starred: '', sort: '',
+    search: '', status: '', source: '', employee: '', customer_review: '', sla: '', starred: '', sort: '',
   });
 
   type ReportId = 'dashboard_history' | 'source' | 'product' | 'category' | 'lead_value' | 'quotation' | 'employee' | 'monthly' | 'detailed';
@@ -5024,6 +5026,7 @@ export function Reports() {
     if (f.search) p.search = f.search;
     if (f.status) p.status = f.status;
     if (f.source) p.source = f.source;
+    if (f.employee) p.employee = f.employee;
     if (f.customer_review) p.customer_review = f.customer_review;
     if (f.sla) p.sla = f.sla;
     if (f.starred) p.starred = f.starred;
@@ -6219,6 +6222,14 @@ export function Reports() {
                 >
                   <option value="">Sources</option>
                   {masters?.sources?.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+                <select
+                  className="input min-w-0 min-h-[44px] text-base"
+                  value={detailedLeadFilters.employee}
+                  onChange={(e) => setDetailedLeadFilters({ ...detailedLeadFilters, employee: e.target.value })}
+                >
+                  <option value="">Employees</option>
+                  {masters?.employees?.map((e: any) => <option key={e.id} value={e.id}>{e.name}</option>)}
                 </select>
                 <select
                   className="input min-w-0 min-h-[44px] text-base"

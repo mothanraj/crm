@@ -1,3 +1,4 @@
+import re
 from calendar import month_abbr, monthrange
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
@@ -49,13 +50,40 @@ DASHBOARD_MAPPED = {
 }
 
 
-def _xlsx_download(filename: str, headers: list[str], rows: list[list], title: str = "Report"):
+_XLSX_ILLEGAL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_XLSX_MAX_CELL = 32000
+# Excel custom format: Indian digit grouping (lakh/crore) with the rupee sign.
+_RUPEE_FORMAT = '[>=10000000]"₹"##\\,##\\,##\\,##0;[>=100000]"₹"##\\,##\\,##0;"₹"##,##0'
+
+
+def _xlsx_cell(value):
+    """Make arbitrary CRM text safe for openpyxl.
+
+    Excel rejects control characters (openpyxl raises IllegalCharacterError)
+    and silently drops anything past 32,767 chars, so strip and cap first.
+    Numbers/dates are passed through untouched.
+    """
+    if not isinstance(value, str):
+        return value
+    text = _XLSX_ILLEGAL_CHARS.sub("", value)
+    if len(text) > _XLSX_MAX_CELL:
+        text = text[:_XLSX_MAX_CELL] + "... (truncated)"
+    return text
+
+
+def _xlsx_download(
+    filename: str, headers: list[str], rows: list[list], title: str = "Report",
+    column_formats: dict[int, str] | None = None,
+):
     wb = Workbook()
     ws = wb.active
     ws.title = title[:31]
-    ws.append(headers)
+    ws.append([_xlsx_cell(v) for v in headers])
     for row in rows:
-        ws.append(row)
+        ws.append([_xlsx_cell(v) for v in row])
+    for col, fmt in (column_formats or {}).items():
+        for (cell,) in ws.iter_rows(min_row=2, min_col=col, max_col=col):
+            cell.number_format = fmt
     buf = BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -152,6 +180,7 @@ def _detailed_lead_filters(
     search: str = "",
     status: str = "",
     source: str = "",
+    employee: str = "",
     customer_review: str = "",
     sla: str = "",
     starred: str = "",
@@ -165,6 +194,7 @@ def _detailed_lead_filters(
         "search": (search or "").strip(),
         "status": _parse_uuid(status, "status"),
         "source": _parse_uuid(source, "source"),
+        "employee": _parse_uuid(employee, "employee"),
         "customer_review": (customer_review or "").strip(),
         "sla": sla,
         "starred": (starred or "").strip().lower() in ("1", "true", "yes"),
@@ -1130,7 +1160,7 @@ def _lead_value_xlsx(
     when there are no dated leads.
     """
     NAVY, GREEN, LIGHT, ZEBRA, GREY = "1E3A5F", "3F6212", "ECFDF3", "EDF4FA", "64748B"
-    RUPEE = '[>=10000000]"₹"##\\,##\\,##\\,##0;[>=100000]"₹"##\\,##\\,##0;"₹"##,##0'
+    RUPEE = _RUPEE_FORMAT
     COUNT = "#,##0"
     thin = Side(style="thin", color="CBD5E1")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
@@ -1517,7 +1547,10 @@ def reports_quotations_export(
         t["order_value_excl_gst"], t["gst"], t["grand_total"],
     ])
     label = f"{payload['effective_from'] or 'all'}_to_{payload['effective_to'] or 'all'}"
-    return _xlsx_download(f"quotation-report-{label}.xlsx", headers, body, title="Quotation Report")
+    return _xlsx_download(
+        f"quotation-report-{label}.xlsx", headers, body, title="Quotation Report",
+        column_formats={9: _RUPEE_FORMAT, 10: _RUPEE_FORMAT, 11: _RUPEE_FORMAT},
+    )
 
 
 def _by_source_matrix(db: Session, start: date | None = None, end: date | None = None, u: User | None = None) -> dict:
@@ -1767,7 +1800,10 @@ def product_details_export(db: Session = Depends(get_db), u: User = Depends(curr
     body = [[r["product"], r["total"], r["lead_value"], r["in_followup"], r["meeting"], r["site_visit"], r["quote_sent"], r.get("converted", 0), r["not_interested"]] for r in payload["rows"]]
     t = payload["totals"]
     body.append(["TOTAL", t["total"], t["lead_value"], t["in_followup"], t["meeting"], t["site_visit"], t["quote_sent"], t.get("converted", 0), t["not_interested"]])
-    return _xlsx_download("product-wise-details.xlsx", headers, body, title="Product-wise Leads")
+    return _xlsx_download(
+        "product-wise-details.xlsx", headers, body, title="Product-wise Leads",
+        column_formats={3: _RUPEE_FORMAT},
+    )
 
 
 @router.get("/reports/dashboard-history")
@@ -1866,7 +1902,10 @@ def category_details_export(
     ]
     t = payload["totals"]
     body.append(["TOTAL", t["total"], t["lead_value"], t["in_followup"], t["meeting"], t["site_visit"], t["quote_sent"], t.get("converted", 0), t["not_interested"]])
-    return _xlsx_download("category-wise-details.xlsx", headers, body, title="Category-wise Leads")
+    return _xlsx_download(
+        "category-wise-details.xlsx", headers, body, title="Category-wise Leads",
+        column_formats={3: _RUPEE_FORMAT},
+    )
 
 
 @router.get("/reports/source-details")
@@ -1914,6 +1953,7 @@ def source_details_export(
         headers,
         body,
         title="Leads by Source",
+        column_formats={3: _RUPEE_FORMAT},
     )
 
 
@@ -1957,6 +1997,7 @@ def build_report_payload(db: Session, u: User, report_type: str, params: dict) -
             search=params.get("search", ""),
             status=params.get("status", ""),
             source=params.get("source", ""),
+            employee=params.get("employee", ""),
             customer_review=params.get("customer_review", ""),
             sla=params.get("sla", ""),
             starred=params.get("starred", ""),
@@ -2306,6 +2347,7 @@ def monthly_export(
         ["Month", "Total Leads", "Total Lead Value", "In Followup", "Meeting", "Site Visit", "Quotation sent", "Not Interested", "Lead Sources", "Products"],
         [[r["month"], r["leads"], r["lead_value"], r["in_followup"], r["meeting"], r["site_visit"], r["quotation_sent"], r["not_interested"], r["sources"], r["products"]] for r in rows],
         title="Monthly Volume",
+        column_formats={3: _RUPEE_FORMAT},
     )
 
 
@@ -2316,6 +2358,14 @@ def _money_cell(n) -> str | None:
         return str(int(round(float(n))))
     except (TypeError, ValueError):
         return None
+
+
+def _money_number(n) -> int | str:
+    """Numeric money cell for Excel (stays summable); "—" when absent."""
+    try:
+        return int(round(float(n)))
+    except (TypeError, ValueError):
+        return "—"
 
 
 def _numbered_lines(values: list[str]) -> str:
@@ -2392,6 +2442,7 @@ def _detailed_leads_payload(
     search = str(lf.get("search") or "").strip()
     status_id = lf.get("status")
     source_id = lf.get("source")
+    employee_id = lf.get("employee")
     customer_review = str(lf.get("customer_review") or "").strip()
     sla = str(lf.get("sla") or "").strip()
     starred = bool(lf.get("starred"))
@@ -2416,6 +2467,8 @@ def _detailed_leads_payload(
         filters.append(Lead.status_id == status_id)
     if source_id:
         filters.append(Lead.source_id == source_id)
+    if employee_id:
+        filters.append(Lead.primary_employee_id == employee_id)
     if customer_review:
         filters.append(Lead.customer_review == customer_review)
     if sla == "NOT_INTERESTED":
@@ -2535,6 +2588,10 @@ def _detailed_filter_labels(db: Session, lf: dict) -> dict:
     if source_id:
         row = db.query(LeadSource.name).filter(LeadSource.id == source_id).first()
         labels["source"] = row[0] if row else str(source_id)
+    employee_id = lf.get("employee")
+    if employee_id:
+        row = db.query(User.name).filter(User.id == employee_id).first()
+        labels["employee"] = row[0] if row else str(employee_id)
     if lf.get("customer_review"):
         labels["category"] = lf["customer_review"]
     sla = str(lf.get("sla") or "").strip()
@@ -2591,10 +2648,13 @@ def detailed_leads_export(
     body = [[
         r["enquiry_number"], r["enquiry_date"], r["customer_name"], r["company_name"], r["city"],
         r["contact_number"], r["email"], r["cars"], r["product"], r["source"], r["status"],
-        r["progress"], r["category"], r["employee"], r["lead_value"] or "—", r["quotation_value"] or "—",
-        r["remarks"],
+        r["progress"], r["category"], r["employee"], _money_number(r["lead_value"]),
+        _money_number(r["quotation_value"]), r["remarks"],
     ] for r in payload["rows"]]
-    return _xlsx_download("detailed-lead-report.xlsx", headers, body, title="Detailed Lead Report")
+    return _xlsx_download(
+        "detailed-lead-report.xlsx", headers, body, title="Detailed Lead Report",
+        column_formats={15: _RUPEE_FORMAT, 16: _RUPEE_FORMAT},
+    )
 
 
 COMPARISON_CATEGORIES = ["A+ (Immediate)", "A (3-6 months)", "B (6-9 months)", "C (plan stage)"]

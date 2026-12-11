@@ -38,6 +38,7 @@ def test_filter_defaults_are_empty():
         "search": "",
         "status": None,
         "source": None,
+        "employee": None,
         "customer_review": "",
         "sla": "",
         "starred": False,
@@ -46,14 +47,15 @@ def test_filter_defaults_are_empty():
 
 
 def test_filter_values_are_cleaned():
-    status, source = uuid4(), uuid4()
+    status, source, employee = uuid4(), uuid4(), uuid4()
     filters = _detailed_lead_filters(
-        search="  ravi  ", status=str(status), source=str(source),
+        search="  ravi  ", status=str(status), source=str(source), employee=str(employee),
         customer_review="B (6-9 months)", sla="COMPLETED", starred="1", sort="lead_value_desc",
     )
     assert filters["search"] == "ravi"
     assert filters["status"] == status
     assert filters["source"] == source
+    assert filters["employee"] == employee
     assert filters["customer_review"] == "B (6-9 months)"
     assert filters["sla"] == "COMPLETED"
     assert filters["starred"] is True
@@ -70,6 +72,9 @@ def test_invalid_sla_and_ids_rejected():
     with pytest.raises(HTTPException) as exc:
         _detailed_lead_filters(source="not-a-uuid")
     assert exc.value.status_code == 400
+    with pytest.raises(HTTPException) as exc:
+        _detailed_lead_filters(employee="not-a-uuid")
+    assert exc.value.status_code == 400
 
 
 def test_payload_without_lead_filters_only_scopes_by_date():
@@ -85,11 +90,12 @@ def test_payload_without_lead_filters_only_scopes_by_date():
 
 def test_payload_applies_every_lead_filter_and_labels_them():
     db = _mock_db()
-    status_id, source_id = uuid4(), uuid4()
+    status_id, source_id, employee_id = uuid4(), uuid4(), uuid4()
     lead_filters = {
         "search": "ravi",
         "status": status_id,
         "source": source_id,
+        "employee": employee_id,
         "customer_review": "B (6-9 months)",
         "sla": "COMPLETED",
         "starred": True,
@@ -99,13 +105,14 @@ def test_payload_applies_every_lead_filter_and_labels_them():
         db, date(2026, 1, 1), date(2026, 1, 31), None, None, "month", lead_filters,
     )
     chain = _query_chain(db)
-    # is_active + 2 dates + search + status + source + category + sla + starred
-    assert len(chain.filter.call_args[0]) == 9
+    # is_active + 2 dates + search + status + source + employee + category + sla + starred
+    assert len(chain.filter.call_args[0]) == 10
     assert "lead_value" in str(chain.filter.return_value.order_by.call_args[0][0])
     assert payload["filters"] == {
         "search": "ravi",
         "status": str(status_id),
         "source": str(source_id),
+        "employee": str(employee_id),
         "category": "B (6-9 months)",
         "lead_status": "Completed",
         "starred": "Starred only",

@@ -111,20 +111,15 @@ def _pdf_text(value) -> str:
 
 
 def _inr(n) -> str:
-    try:
-        v = int(round(float(n or 0)))
-    except (TypeError, ValueError):
-        return "—"
-    # Whole rupees only — no paise / .00
-    s = f"{v:,}"
-    return f"Rs. {s}"
+    """Whole rupees with Indian digit grouping, matching the webpage cells."""
+    grouped = _inr_group(n)
+    return "—" if grouped == "—" else f"Rs. {grouped}"
 
 
 def _inr_group(n) -> str:
     """Whole rupees with Indian digit grouping, like the webpage money cells.
 
-    ``_inr`` keeps the plain 3-digit grouping used by the other reports; the
-    Lead Value Report prints exactly what its page table prints (32,33,50,000).
+    Returns the grouped digits only (no ``Rs.``); ``_inr`` adds the prefix.
     """
     try:
         v = int(round(float(n or 0)))
@@ -1380,9 +1375,17 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
         textColor=colors.HexColor("#334155"),
     )
 
-    def lines(text) -> str:
+    def lines(text, limit: int = 600, max_lines: int = 12) -> str:
+        # Cap pathological cells so a single row can never be taller than a
+        # page (ReportLab raises LayoutError for an unsplittable tall row).
         raw = _pdf_text(text)
-        return "<br/>".join(escape(part) for part in raw.split("\n"))
+        if len(raw) > limit:
+            raw = raw[:limit].rstrip() + " … (truncated)"
+        parts = raw.split("\n")
+        if len(parts) > max_lines:
+            parts = parts[:max_lines]
+            parts[-1] = parts[-1].rstrip() + " … (truncated)"
+        return "<br/>".join(escape(part) for part in parts)
 
     story = []
     story.append(Paragraph(title, heading))
@@ -1416,20 +1419,20 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
     rows = [[Paragraph(h, header) for h in headers]]
     for row in payload.get("rows") or []:
         rows.append([
-            Paragraph(escape(_pdf_text(row.get("enquiry_number"))), cell),
-            Paragraph(escape(_pdf_text(row.get("enquiry_date"))), cell),
-            Paragraph(escape(_pdf_text(row.get("customer_name"))), cell_left),
-            Paragraph(escape(_pdf_text(row.get("city"))), cell),
-            Paragraph(escape(_pdf_text(row.get("contact_number"))), cell),
-            Paragraph(escape(_pdf_text(row.get("email"))), cell_left),
-            Paragraph(escape(_pdf_text(row.get("cars"))), cell),
-            Paragraph(escape(_pdf_text(row.get("product"))), cell_left),
-            Paragraph(escape(_pdf_text(row.get("source"))), cell),
-            Paragraph(escape(_pdf_text(row.get("status"))), cell),
+            Paragraph(lines(row.get("enquiry_number")), cell),
+            Paragraph(lines(row.get("enquiry_date")), cell),
+            Paragraph(lines(row.get("customer_name")), cell_left),
+            Paragraph(lines(row.get("city")), cell),
+            Paragraph(lines(row.get("contact_number")), cell),
+            Paragraph(lines(row.get("email")), cell_left),
+            Paragraph(lines(row.get("cars")), cell),
+            Paragraph(lines(row.get("product")), cell_left),
+            Paragraph(lines(row.get("source")), cell),
+            Paragraph(lines(row.get("status")), cell),
             Paragraph(lines(row.get("progress")), cell_left),
             Paragraph(lines(row.get("category")), cell_left),
             Paragraph(lines(row.get("remarks")), cell_left),
-            Paragraph(escape(_pdf_text(row.get("employee"))), cell),
+            Paragraph(lines(row.get("employee")), cell),
             Paragraph(_inr(row.get("lead_value")) if row.get("lead_value") not in (None, "—", "") else "—", cell),
             Paragraph(_inr(row.get("quotation_value")) if row.get("quotation_value") not in (None, "—", "") else "—", cell),
         ])
@@ -1438,8 +1441,9 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
 
     usable = width - 28
     weights = [0.07, 0.06, 0.07, 0.04, 0.05, 0.08, 0.03, 0.07, 0.05, 0.05, 0.07, 0.07, 0.09, 0.06, 0.06, 0.07]
-    col_w = [usable * w for w in weights]
-    table = Table(rows, colWidths=col_w, repeatRows=1, hAlign="CENTER")
+    total_weight = sum(weights)
+    col_w = [usable * w / total_weight for w in weights]
+    table = Table(rows, colWidths=col_w, repeatRows=1, splitInRow=1, hAlign="CENTER")
     style = _centered_table_style(SLATE)
     style.add("FONTSIZE", (0, 1), (-1, -1), 6)
     style.add("TOPPADDING", (0, 0), (-1, -1), 4)
@@ -1593,6 +1597,14 @@ def build_quotation_pdf(payload: dict) -> bytes:
         textColor=colors.HexColor("#334155"),
     )
 
+    def cell_text(value, limit: int = 300) -> str:
+        # WinAnsi-safe text, capped so one long value cannot make a row taller
+        # than the page (ReportLab raises LayoutError for that).
+        raw = _pdf_text(value)
+        if len(raw) > limit:
+            raw = raw[:limit].rstrip() + " … (truncated)"
+        return escape(raw)
+
     story = []
     story.append(Paragraph(title, heading))
     rng = (
@@ -1611,13 +1623,13 @@ def build_quotation_pdf(payload: dict) -> bytes:
     for row in payload.get("rows") or []:
         rows.append([
             Paragraph(str(row.get("sno") or ""), cell),
-            Paragraph(escape(str(row.get("ref") or "—")), cell),
-            Paragraph(escape(str(row.get("date") or "—")), cell),
-            Paragraph(escape(str(row.get("enquiry_number") or "—")), cell),
-            Paragraph(escape(str(row.get("customer_name") or "—")), cell),
-            Paragraph(escape(str(row.get("company_name") or "—")), cell),
-            Paragraph(escape(str(row.get("state") or "—")), cell),
-            Paragraph(escape(str(row.get("parking_type") or "—")), cell),
+            Paragraph(cell_text(row.get("ref")), cell),
+            Paragraph(cell_text(row.get("date")), cell),
+            Paragraph(cell_text(row.get("enquiry_number")), cell),
+            Paragraph(cell_text(row.get("customer_name")), cell),
+            Paragraph(cell_text(row.get("company_name") or "—"), cell),
+            Paragraph(cell_text(row.get("state")), cell),
+            Paragraph(cell_text(row.get("parking_type")), cell),
             Paragraph("—" if row.get("units") is None else str(row.get("units")), cell),
             Paragraph(_inr(row.get("order_value_excl_gst")), cell),
             Paragraph(_inr(row.get("gst")), cell),
@@ -1641,7 +1653,7 @@ def build_quotation_pdf(payload: dict) -> bytes:
     # Slightly tighter REF; more room for Grand Total (12 columns incl. Company Name)
     weights = [0.04, 0.12, 0.06, 0.09, 0.09, 0.10, 0.06, 0.09, 0.05, 0.09, 0.07, 0.14]
     col_w = [usable * w for w in weights]
-    table = Table(rows, colWidths=col_w, repeatRows=1, hAlign="CENTER")
+    table = Table(rows, colWidths=col_w, repeatRows=1, splitInRow=1, hAlign="CENTER")
     table.setStyle(_centered_table_style(AMBER))
     story.append(table)
 

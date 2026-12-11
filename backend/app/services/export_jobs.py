@@ -172,7 +172,14 @@ def _render(meta: dict, db, progress: Callable[[int], None]) -> bytes:
         raise RuntimeError("Export job owner not found")
     payload = build_report_payload(db, user, report_type, params)
     progress(70)
-    content = build_report_pdf(payload, report_type)
+    try:
+        content = build_report_pdf(payload, report_type)
+    except Exception as exc:  # noqa: BLE001 - surface a readable reason for known layout failures
+        if type(exc).__name__ == "LayoutError":
+            raise RuntimeError(
+                "The report is too large to render as a PDF. Try narrowing the filters or a shorter date range."
+            ) from exc
+        raise
     progress(95)
     return content
 
