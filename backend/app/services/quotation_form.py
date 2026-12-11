@@ -225,9 +225,9 @@ def _inr_indian(n) -> str:
     return f"{'-' if neg else ''}{out}"
 
 
-def calc_totals(unit_cost: float, units: float) -> dict:
+def calc_totals(unit_cost: float, units: float, gst_enabled: bool = True) -> dict:
     total = round(float(unit_cost or 0) * float(units or 0))
-    gst = round(total * GST_RATE)
+    gst = round(total * GST_RATE) if gst_enabled else 0
     grand = total + gst
     return {
         "amount_excl": total,
@@ -256,8 +256,12 @@ def clean_extra_lines(lines) -> list[dict]:
     return out
 
 
-def calc_form_totals(unit_cost: float, units: float, extra_lines: list | None = None) -> dict:
-    """GST is 18% of the sum of every row (first line plus added rows such as Transport)."""
+def calc_form_totals(unit_cost: float, units: float, extra_lines: list | None = None, gst_enabled: bool = True) -> dict:
+    """GST is 18% of the sum of every row (first line plus added rows such as Transport).
+
+    When ``gst_enabled`` is False, GST is 0 and the grand total is just the
+    amount excluding GST.
+    """
     total = round(float(unit_cost or 0) * float(units or 0))
     for line in extra_lines or []:
         cost = float(line.get("unit_cost") or 0) if isinstance(line, dict) else float(getattr(line, "unit_cost", 0) or 0)
@@ -265,7 +269,7 @@ def calc_form_totals(unit_cost: float, units: float, extra_lines: list | None = 
         if qty <= 0 and cost:
             qty = 1
         total += round(cost * qty)
-    gst = round(total * GST_RATE)
+    gst = round(total * GST_RATE) if gst_enabled else 0
     return {"amount_excl": total, "gst": gst, "grand_total": total + gst}
 
 
@@ -417,7 +421,8 @@ def build_quotation_form_pdf(data: dict) -> bytes:
     units = float(data.get("units") or 0)
     extra_lines = data.get("extra_lines") or []
     table_copies = max(1, min(int(data.get("table_copies") or 1), 10))
-    totals = calc_form_totals(unit_cost, units, extra_lines)
+    gst_enabled = data.get("gst_enabled", True) is not False
+    totals = calc_form_totals(unit_cost, units, extra_lines, gst_enabled=gst_enabled)
     totals = {key: value * table_copies for key, value in totals.items()}
     gst = totals["gst"]
     grand = totals["grand_total"]
@@ -498,13 +503,13 @@ def build_quotation_form_pdf(data: dict) -> bytes:
             Paragraph("", cell),
             Paragraph(f"<b>{_inr_indian(totals['amount_excl'])}</b>", cell),
         ],
-        [
+        *([[
             Paragraph("", cell),
             Paragraph("GST 18%", cell_left),
             Paragraph("", cell),
             Paragraph("", cell),
             Paragraph(_inr_indian(gst), cell),
-        ],
+        ]] if gst_enabled else []),
         [
             Paragraph("", cell),
             Paragraph("<b>GRAND TOTAL (INR)</b>", cell_left),
@@ -535,13 +540,15 @@ def build_quotation_form_pdf(data: dict) -> bytes:
         story.append(table)
     story.append(Spacer(1, 14))
 
+    _terms = [
+        "This offer is valid for 15 days only.",
+        "One-year Warranty and Maintenance on the installed system.",
+    ]
+    if gst_enabled:
+        _terms = ["GST and Other Taxes as extra applicable.", *_terms]
     page1_tail = [
         Paragraph("<b>General Terms &amp; Conditions:</b>", section),
-        *[Paragraph(escape(line), term_item) for line in [
-            "1. GST and Other Taxes as extra applicable.",
-            "2. This offer is valid for 15 days only.",
-            "3. One-year Warranty and Maintenance on the installed system.",
-        ]],
+        *[Paragraph(escape(f"{i}. {line}"), term_item) for i, line in enumerate(_terms, start=1)],
         Paragraph("<b>Customer Scope:</b>", scope_section),
         *[Paragraph(escape(line), term_item) for line in [
             "1. Approval from the Competent Authority. Site Clearance if required.",

@@ -1351,8 +1351,15 @@ def _as_rupee_int(v) -> int:
         return 0
 
 
-def _quotation_report_payload(db: Session, start: date | None, end: date | None, mode: str) -> dict:
-    """Historical quotation report based on saved/issued quotation records."""
+QUOTATION_SORTS = ("grand_total_asc", "grand_total_desc")
+
+
+def _quotation_report_payload(db: Session, start: date | None, end: date | None, mode: str, sort: str = "") -> dict:
+    """Historical quotation report based on saved/issued quotation records.
+
+    ``sort`` is "" (default REF/Q-sequence order), "grand_total_asc", or
+    "grand_total_desc"; any other value falls back to the default order.
+    """
     from app.services.pricing import GST_RATE
     from app.services.quotation_form import parse_quote_seq
 
@@ -1388,6 +1395,7 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
         units = lead.quantity_num
         dt = lead.enquiry_date
         ref = ""
+        gst_enabled = True
         if quote is not None:
             # REF only after the form was saved (issued).
             notes_issued = False
@@ -1395,6 +1403,8 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
                 import json
                 notes = json.loads(quote.notes) if quote.notes and str(quote.notes).strip().startswith("{") else {}
                 notes_issued = bool(isinstance(notes, dict) and notes.get("issued"))
+                if isinstance(notes, dict) and notes.get("gst_enabled") is False:
+                    gst_enabled = False
             except Exception:
                 notes_issued = False
             has_amount = False
@@ -1415,15 +1425,23 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
             if quote.quotation_date is not None:
                 dt = quote.quotation_date
         if excl is None and grand is None and lead.quotation_value is not None:
-            # Stored quotation_value is grand total (incl. GST) from the form.
+            # Stored quotation_value is grand total (incl. GST only when enabled).
             grand = float(lead.quotation_value or 0)
-            excl = float(grand) / float(1 + GST_RATE) if grand else 0.0
-            gst = float(grand) - float(excl)
+            if gst_enabled:
+                excl = float(grand) / float(1 + GST_RATE) if grand else 0.0
+                gst = float(grand) - float(excl)
+            else:
+                excl = float(grand)
+                gst = 0.0
         elif excl is None and grand is not None:
-            excl = float(grand) / float(1 + GST_RATE)
-            gst = float(grand) - float(excl)
+            if gst_enabled:
+                excl = float(grand) / float(1 + GST_RATE)
+                gst = float(grand) - float(excl)
+            else:
+                excl = float(grand)
+                gst = 0.0
         elif excl is not None and gst is None:
-            gst = float(excl) * float(GST_RATE)
+            gst = float(excl) * float(GST_RATE) if gst_enabled else 0.0
             if grand is None:
                 grand = float(excl) + float(gst)
         # Count only after quotation form was saved (has REF) — open/preview alone does not count.
@@ -1441,6 +1459,7 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
             "date": dt.isoformat() if dt else None,
             "enquiry_number": lead.enquiry_number or "",
             "customer_name": lead.customer_name or "",
+            "company_name": lead.company_name or "",
             "state": lead.city or "",
             "parking_type": (product.name if product else None) or lead.product_raw or "",
             "units": float(units) if units is not None else None,
@@ -1455,6 +1474,9 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
 
     # Series order: Q1, Q2, … then undated/no-REF last.
     rows.sort(key=lambda r: (r["_seq"], r["_date"] or "9999", r["enquiry_number"] or ""))
+    if sort in QUOTATION_SORTS:
+        # Stable sort by Grand Total: ties keep the REF-sequence order above.
+        rows.sort(key=lambda r: r["grand_total"] or 0, reverse=(sort == "grand_total_desc"))
     for i, row in enumerate(rows, start=1):
         row["sno"] = i
         row.pop("_seq", None)
@@ -1468,6 +1490,7 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
     }
     return {
         "mode": mode,
+        "sort": sort if sort in QUOTATION_SORTS else "",
         "effective_from": start.isoformat() if start else None,
         "effective_to": end.isoformat() if end else None,
         "rows": rows,
@@ -1485,10 +1508,11 @@ def reports_quotations(
     from_date: str | None = None,
     to_date: str | None = None,
     year: str | None = None,
+    sort: str = Query(""),
 ):
     _require_reports(u)
     start, end, resolved = _resolve_range(mode, month, from_date, to_date, week, year)
-    return _quotation_report_payload(db, start, end, resolved)
+    return _quotation_report_payload(db, start, end, resolved, sort=sort)
 
 
 @router.get("/reports/quotations/export")
@@ -1501,24 +1525,25 @@ def reports_quotations_export(
     from_date: str | None = None,
     to_date: str | None = None,
     year: str | None = None,
+    sort: str = Query(""),
 ):
     _require_reports(u)
     start, end, resolved = _resolve_range(mode, month, from_date, to_date, week, year)
-    payload = _quotation_report_payload(db, start, end, resolved)
+    payload = _quotation_report_payload(db, start, end, resolved, sort=sort)
     headers = [
-        "S.No", "REF", "Date", "Enquiry No", "Customer Name", "State", "Parking Type",
+        "S.No", "REF", "Date", "Enquiry No", "Customer Name", "Company Name", "State", "Parking Type",
         "No. of Units/Cars", "Order Value (Excl GST)", "GST", "Grand Total",
     ]
     body = []
     for r in payload["rows"]:
         body.append([
-            r.get("sno") or "", r.get("ref") or "", r["date"] or "", r["enquiry_number"], r["customer_name"], r["state"],
+            r.get("sno") or "", r.get("ref") or "", r["date"] or "", r["enquiry_number"], r["customer_name"], r.get("company_name") or "", r["state"],
             r["parking_type"], r["units"] if r["units"] is not None else "",
             r["order_value_excl_gst"], r["gst"], r["grand_total"],
         ])
     t = payload["totals"]
     body.append([
-        "", "", "", "", "", "", "TOTAL", "",
+        "", "", "", "", "", "", "", "TOTAL", "",
         t["order_value_excl_gst"], t["gst"], t["grand_total"],
     ])
     label = f"{payload['effective_from'] or 'all'}_to_{payload['effective_to'] or 'all'}"
@@ -1995,7 +2020,7 @@ def build_report_payload(db: Session, u: User, report_type: str, params: dict) -
     if report_type == "lead_value":
         return _lead_value_for_range(db, start, end, resolved, u)
     if report_type == "quotation":
-        return _quotation_report_payload(db, start, end, resolved)
+        return _quotation_report_payload(db, start, end, resolved, sort=params.get("sort", ""))
     return {
         "product": _product_details_payload,
         "category": _category_details_payload,
@@ -2012,6 +2037,7 @@ def report_pdf(
     year: str | None = None,
     from_date: str | None = None, to_date: str | None = None,
     from_month: str | None = None, to_month: str | None = None,
+    sort: str = Query(""),
     lead_filters: dict = Depends(_detailed_lead_filters),
 ):
     """Queue a PDF instead of rendering it inside the HTTP request.
@@ -2033,6 +2059,7 @@ def report_pdf(
         "to_date": to_date or "",
         "from_month": from_month or "",
         "to_month": to_month or "",
+        "sort": sort or "",
     }
     for key, value in lead_filters.items():
         if value is not None:
