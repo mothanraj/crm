@@ -1604,7 +1604,7 @@ def build_quotation_pdf(payload: dict) -> bytes:
     story.append(Spacer(1, 10))
 
     headers = [
-        "S.No", "REF", "Date", "Enquiry No", "Customer Name", "State", "Parking Type",
+        "S.No", "REF", "Date", "Enquiry No", "Customer Name", "Company Name", "State", "Parking Type",
         "Units/Cars", "Order Value (Excl GST)", "GST", "Grand Total",
     ]
     rows = [[Paragraph(h, header) for h in headers]]
@@ -1615,6 +1615,7 @@ def build_quotation_pdf(payload: dict) -> bytes:
             Paragraph(escape(str(row.get("date") or "—")), cell),
             Paragraph(escape(str(row.get("enquiry_number") or "—")), cell),
             Paragraph(escape(str(row.get("customer_name") or "—")), cell),
+            Paragraph(escape(str(row.get("company_name") or "—")), cell),
             Paragraph(escape(str(row.get("state") or "—")), cell),
             Paragraph(escape(str(row.get("parking_type") or "—")), cell),
             Paragraph("—" if row.get("units") is None else str(row.get("units")), cell),
@@ -1623,11 +1624,12 @@ def build_quotation_pdf(payload: dict) -> bytes:
             Paragraph(_inr(row.get("grand_total")), cell),
         ])
     if len(rows) == 1:
-        rows.append([Paragraph("No quotations found", cell), *[Paragraph("—", cell) for _ in range(10)]])
+        rows.append([Paragraph("No quotations found", cell), *[Paragraph("—", cell) for _ in range(11)]])
     totals = payload.get("totals") or {}
     rows.append([
         Paragraph("", cell), Paragraph("", cell), Paragraph("", cell),
         Paragraph("", cell), Paragraph("", cell), Paragraph("", cell),
+        Paragraph("", cell),
         Paragraph("TOTAL", header),
         Paragraph("", cell),
         Paragraph(_inr(totals.get("order_value_excl_gst")), cell),
@@ -1636,8 +1638,8 @@ def build_quotation_pdf(payload: dict) -> bytes:
     ])
 
     usable = width - 56
-    # Slightly tighter REF; more room for Grand Total
-    weights = [0.04, 0.15, 0.07, 0.11, 0.10, 0.07, 0.10, 0.06, 0.10, 0.07, 0.13]
+    # Slightly tighter REF; more room for Grand Total (12 columns incl. Company Name)
+    weights = [0.04, 0.12, 0.06, 0.09, 0.09, 0.10, 0.06, 0.09, 0.05, 0.09, 0.07, 0.14]
     col_w = [usable * w for w in weights]
     table = Table(rows, colWidths=col_w, repeatRows=1, hAlign="CENTER")
     table.setStyle(_centered_table_style(AMBER))

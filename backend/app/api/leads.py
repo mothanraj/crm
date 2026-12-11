@@ -1271,6 +1271,8 @@ def _quotation_form_dict(db: Session, lead: Lead, quote: Quotation | None = None
     introduction = notes["introduction"] if "introduction" in notes else DEFAULT_INTRODUCTION
     extra_lines = clean_extra_lines(notes.get("extra_lines") or [])
     table_copies = max(1, min(int(notes.get("table_copies") or 1), 10))
+    # Legacy quotations saved before the toggle existed have no key → GST ON.
+    gst_enabled = notes.get("gst_enabled", True) is not False
     revision = (quote.revision if quote and _quotation_is_issued(quote) else "R0") or "R0"
     issued = _quotation_is_issued(quote)
     qdate = quote.quotation_date if quote and quote.quotation_date and issued else date.today()
@@ -1279,7 +1281,7 @@ def _quotation_form_dict(db: Session, lead: Lead, quote: Quotation | None = None
     else:
         # Preview next count only — not reserved until form Save.
         quotation_number = build_quotation_ref(enquiry_ddmm(lead, qdate), next_quote_seq(db), revision)
-    totals = calc_form_totals(unit_cost, units, extra_lines)
+    totals = calc_form_totals(unit_cost, units, extra_lines, gst_enabled=gst_enabled)
     totals = {key: value * table_copies for key, value in totals.items()}
     return {
         "id": str(quote.id) if quote and issued else None,
@@ -1298,6 +1300,7 @@ def _quotation_form_dict(db: Session, lead: Lead, quote: Quotation | None = None
         "units": units,
         "extra_lines": extra_lines,
         "table_copies": table_copies,
+        "gst_enabled": gst_enabled,
         "amount_excl": totals["amount_excl"] if issued else 0,
         "gst": totals["gst"] if issued else 0,
         "grand_total": totals["grand_total"] if issued else 0,
@@ -1350,7 +1353,7 @@ def save_quotation_form(lid: UUID, body: QuoteFormIn, db: Session = Depends(get_
         .first()
     )
     extra_lines = clean_extra_lines(body.extra_lines)
-    totals = calc_form_totals(body.unit_cost, body.units, extra_lines)
+    totals = calc_form_totals(body.unit_cost, body.units, extra_lines, gst_enabled=bool(body.gst_enabled))
     table_copies = max(1, min(int(body.table_copies or 1), 10))
     totals = {key: value * table_copies for key, value in totals.items()}
     qdate = body.quotation_date or date_cls.today()
@@ -1367,6 +1370,7 @@ def save_quotation_form(lid: UUID, body: QuoteFormIn, db: Session = Depends(get_
         "units": float(body.units),
         "extra_lines": extra_lines,
         "table_copies": table_copies,
+        "gst_enabled": bool(body.gst_enabled),
         "quotation_date": qdate.isoformat() if hasattr(qdate, "isoformat") else str(qdate),
     }
     # Q count is reserved on Save only. First save = R0; later changed saves bump Rn.
@@ -1383,6 +1387,9 @@ def save_quotation_form(lid: UUID, body: QuoteFormIn, db: Session = Depends(get_
             old_snap["extra_lines"] = []
         if "introduction" not in old and (snap.get("introduction") or "").strip() == DEFAULT_INTRODUCTION.strip():
             old_snap["introduction"] = snap["introduction"]
+        # Quotations saved before the GST toggle existed implicitly had GST ON.
+        if "gst_enabled" not in old and snap.get("gst_enabled"):
+            old_snap["gst_enabled"] = True
         changed = any(old_snap.get(k) != snap[k] for k in snap)
         if already_issued and changed:
             quote.revision = _next_revision(quote.revision)
@@ -1425,7 +1432,7 @@ def save_quotation_form(lid: UUID, body: QuoteFormIn, db: Session = Depends(get_
             notes=notes,
         )
         db.add(quote)
-    # Keep lead quotation_value in sync (grand total incl. GST, whole rupees)
+    # Keep lead quotation_value in sync (grand total — incl. GST only when enabled)
     lead.quotation_value = round_money(totals["grand_total"])
     db.add(LeadActivity(
         lead_id=lead.id, employee_id=u.id, activity_type="Quotation Form",
