@@ -124,6 +124,20 @@ def build_quotation_ref(ddmm: str, seq: int, revision: str = "R0") -> str:
     return f"EEPLCP{ddmm}Q{int(seq)}{rev}"
 
 
+_INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+
+
+def quotation_pdf_filename(quotation_number: str, customer_name=None, company_name=None) -> str:
+    """Download name: ``{number} - {enquirer or company}.pdf``; plain number when no name."""
+    number = (quotation_number or "quotation").strip()
+    name = (customer_name or "").strip() or (company_name or "").strip()
+    name = _INVALID_FILENAME_CHARS.sub(" ", name)
+    name = " ".join(name.split()).rstrip(" .")[:80].rstrip(" .")
+    if not name:
+        return f"{number}.pdf"
+    return f"{number} - {name}.pdf"
+
+
 def build_quotation_number(
     db: Session,
     lead: Lead,

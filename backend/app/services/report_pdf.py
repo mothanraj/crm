@@ -1458,6 +1458,37 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
     return buffer.getvalue()
 
 
+MONTHLY_LEAD_COLUMNS = [
+    ("enquiry", "Enquiry No"),
+    ("lead", "Lead Name"),
+    ("company", "Company Name"),
+    ("cars", "No. of Cars"),
+    ("lead_value", "Lead Value"),
+    ("quotation_value", "Quotation Value"),
+    ("assigned", "Assigned To"),
+    ("status", "Current Status"),
+    ("product", "Product"),
+    ("category", "Category"),
+    ("source", "Source"),
+]
+MONTHLY_LEAD_COLUMN_KEYS = tuple(key for key, _ in MONTHLY_LEAD_COLUMNS)
+MONTHLY_MONEY_KEYS = ("lead_value", "quotation_value")
+_MONTHLY_COLUMN_WEIGHTS = {
+    "enquiry": 0.11, "lead": 0.16, "company": 0.18, "cars": 0.07, "lead_value": 0.11,
+    "quotation_value": 0.11, "assigned": 0.12, "status": 0.12, "product": 0.12,
+    "category": 0.11, "source": 0.11,
+}
+
+
+def resolve_monthly_columns(raw=None) -> list[tuple[str, str]]:
+    """Checked monthly-report columns (canonical order); all when absent/unknown."""
+    if not raw:
+        return list(MONTHLY_LEAD_COLUMNS)
+    wanted = {str(p).strip() for p in (raw.split(",") if isinstance(raw, str) else raw)}
+    cols = [(k, label) for k, label in MONTHLY_LEAD_COLUMNS if k in wanted]
+    return cols or list(MONTHLY_LEAD_COLUMNS)
+
+
 def build_monthly_pdf(payload: dict) -> bytes:
     title = "Monthly Lead Volume"
     buffer = BytesIO()
@@ -1482,57 +1513,46 @@ def build_monthly_pdf(payload: dict) -> bytes:
         textColor=colors.HexColor("#334155"),
     )
 
+    leads = payload.get("leads") or []
+    totals = {key: sum(int(r.get(key) or 0) for r in leads) for key in MONTHLY_MONEY_KEYS}
+    columns = resolve_monthly_columns(payload.get("columns"))
+    keys = [key for key, _ in columns]
+
     story = []
     story.append(Paragraph(title, heading))
     rng = (
         f"{payload.get('from_month') or 'All'} → {payload.get('to_month') or 'All'}"
-        f"  ·  Months: {len(payload.get('rows') or [])}"
+        f"  ·  Total Leads: {len(leads)}"
+        f"  ·  Total Lead Value: {_inr(totals['lead_value'])}"
+        f"  ·  Total Quotation Value: {_inr(totals['quotation_value'])}"
     )
     story.append(Paragraph(escape(rng), meta))
     story.append(Spacer(1, 10))
 
-    headers = [
-        "Month", "Total Leads", "Total Lead Value", "In Followup", "Meeting", "Site Visit",
-        "Quotation sent", "Not Interested", "Lead Sources", "Products",
-    ]
-    rows = [[Paragraph(h, header) for h in headers]]
-    totals = {
-        "leads": 0, "lead_value": 0, "in_followup": 0, "meeting": 0, "site_visit": 0,
-        "quotation_sent": 0, "not_interested": 0,
-    }
-    for row in payload.get("rows") or []:
-        for key in totals:
-            totals[key] += int(row.get(key) or 0)
-        rows.append([
-            Paragraph(escape(str(row.get("month") or "—")), cell),
-            Paragraph(str(row.get("leads") or 0), cell),
-            Paragraph(_inr(row.get("lead_value")), cell),
-            Paragraph(str(row.get("in_followup") or 0), cell),
-            Paragraph(str(row.get("meeting") or 0), cell),
-            Paragraph(str(row.get("site_visit") or 0), cell),
-            Paragraph(str(row.get("quotation_sent") or 0), cell),
-            Paragraph(str(row.get("not_interested") or 0), cell),
-            Paragraph(escape(str(row.get("sources") or "—")), cell),
-            Paragraph(escape(str(row.get("products") or "—")), cell),
-        ])
+    def _cell(key, value):
+        if key in MONTHLY_MONEY_KEYS:
+            return Paragraph(_inr(value), cell)
+        return Paragraph(escape(str(value or "—")), cell)
+
+    rows = [[Paragraph(label, header) for _, label in columns]]
+    for lead in leads:
+        rows.append([_cell(key, lead.get(key)) for key in keys])
     if len(rows) == 1:
-        rows.append([Paragraph("No months found", cell), *[Paragraph("—", cell) for _ in range(9)]])
-    rows.append([
-        Paragraph("TOTAL", header),
-        Paragraph(str(totals["leads"]), cell),
-        Paragraph(_inr(totals["lead_value"]), cell),
-        Paragraph(str(totals["in_followup"]), cell),
-        Paragraph(str(totals["meeting"]), cell),
-        Paragraph(str(totals["site_visit"]), cell),
-        Paragraph(str(totals["quotation_sent"]), cell),
-        Paragraph(str(totals["not_interested"]), cell),
-        Paragraph("", cell),
-        Paragraph("", cell),
-    ])
+        rows.append([Paragraph("No leads found", cell), *[Paragraph("—", cell) for _ in range(len(keys) - 1)]])
+    total_row = []
+    for idx, key in enumerate(keys):
+        if idx == 0:
+            total_row.append(Paragraph(f"TOTAL · {len(leads)} leads", header))
+        elif key in MONTHLY_MONEY_KEYS:
+            total_row.append(Paragraph(_inr(totals[key]), cell))
+        else:
+            total_row.append(Paragraph("", cell))
+    rows.append(total_row)
 
     usable = width - 56
-    weights = [0.07, 0.08, 0.11, 0.08, 0.08, 0.08, 0.10, 0.10, 0.16, 0.14]
-    col_w = [usable * w for w in weights]
+    weights = [_MONTHLY_COLUMN_WEIGHTS.get(key, 0.1) for key in keys]
+    weight_sum = sum(weights) or 1
+    col_w = [usable * w / weight_sum for w in weights]
     table = Table(rows, colWidths=col_w, repeatRows=1, hAlign="CENTER")
     table.setStyle(_centered_table_style(INDIGO))
     story.append(table)

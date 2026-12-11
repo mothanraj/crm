@@ -1605,6 +1605,19 @@ function QuoteField(props: any) {
   return quoteDocField(props);
 }
 
+function quotationPdfFilename(number: string, customerName?: string, companyName?: string) {
+  const num = (number || 'quotation').trim();
+  const raw = (customerName || '').trim() || (companyName || '').trim();
+  const name = raw
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '')
+    .slice(0, 80)
+    .replace(/[. ]+$/, '');
+  return name ? `${num} - ${name}.pdf` : `${num}.pdf`;
+}
+
 function QuotationFormModal({
   lead,
   onClose,
@@ -1827,7 +1840,7 @@ function QuotationFormModal({
     const url = URL.createObjectURL(res.data);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${numberHint || form.quotation_number || 'quotation'}.pdf`;
+    a.download = quotationPdfFilename(numberHint || form.quotation_number || 'quotation', lead.customer_name, lead.company_name);
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -3404,7 +3417,7 @@ export function Leads() {
                                       const url = URL.createObjectURL(res.data);
                                       const a = document.createElement('a');
                                       a.href = url;
-                                      a.download = `${l.quotation_form.quotation_number}.pdf`;
+                                      a.download = quotationPdfFilename(l.quotation_form.quotation_number, l.customer_name, l.company_name);
                                       document.body.appendChild(a);
                                       a.click();
                                       a.remove();
@@ -4881,6 +4894,35 @@ const LEAD_FILTER_LABELS: Record<string, string> = {
   sort: 'Sort',
 };
 
+const MONTHLY_LEAD_COLUMNS: Array<{ key: string; label: string }> = [
+  { key: 'enquiry', label: 'Enquiry No' },
+  { key: 'lead', label: 'Lead Name' },
+  { key: 'company', label: 'Company Name' },
+  { key: 'cars', label: 'No. of Cars' },
+  { key: 'lead_value', label: 'Lead Value' },
+  { key: 'quotation_value', label: 'Quotation Value' },
+  { key: 'assigned', label: 'Assigned To' },
+  { key: 'status', label: 'Current Status' },
+  { key: 'product', label: 'Product' },
+  { key: 'category', label: 'Category' },
+  { key: 'source', label: 'Source' },
+];
+
+const MONTHLY_MONEY_KEYS = new Set(['lead_value', 'quotation_value']);
+
+const MONTHLY_COLUMNS_STORAGE_KEY = 'monthly-lead-columns';
+
+function loadMonthlyColumns(): Record<string, boolean> {
+  const defaults: Record<string, boolean> = Object.fromEntries(MONTHLY_LEAD_COLUMNS.map((c) => [c.key, true]));
+  try {
+    const raw = localStorage.getItem(MONTHLY_COLUMNS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return defaults;
+    return { ...defaults, ...parsed };
+  } catch { return defaults; }
+}
+
 export function Reports() {
   const today = new Date();
   const defaultMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
@@ -4943,6 +4985,8 @@ export function Reports() {
   const [dashHistory, setDashHistory] = useState<any>(null);
   const [emp, setEmp] = useState<any[]>([]);
   const [monthlyRows, setMonthlyRows] = useState<any[]>([]);
+  const [monthlyLeads, setMonthlyLeads] = useState<any[]>([]);
+  const [monthlyColumns, setMonthlyColumns] = useState<Record<string, boolean>>(loadMonthlyColumns);
   const [detailedReport, setDetailedReport] = useState<any>(null);
 
   const [lvBusy, setLvBusy] = useState(false);
@@ -5127,10 +5171,24 @@ export function Reports() {
     } finally { setEmpBusy(false); }
   };
 
+  const monthlyVisibleColumns = MONTHLY_LEAD_COLUMNS.filter((c) => monthlyColumns[c.key]);
+  const monthlyTotalValue = monthlyLeads.reduce((sum, l) => sum + (Number(l.lead_value) || 0), 0);
+  const monthlyTotalQuotationValue = monthlyLeads.reduce((sum, l) => sum + (Number(l.quotation_value) || 0), 0);
+
+  const toggleMonthlyColumn = (key: string, checked: boolean) => {
+    setMonthlyColumns((cur) => {
+      const next = { ...cur, [key]: checked };
+      try { localStorage.setItem(MONTHLY_COLUMNS_STORAGE_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+      return next;
+    });
+  };
+
   const monthlyParams = (f = monthlyFilter): Record<string, string> => {
     const p: Record<string, string> = {};
     if (f.fromMonth) p.from_month = f.fromMonth;
     if (f.toMonth) p.to_month = f.toMonth;
+    const keys = MONTHLY_LEAD_COLUMNS.filter((c) => monthlyColumns[c.key]).map((c) => c.key);
+    if (keys.length) p.columns = keys.join(',');
     return p;
   };
 
@@ -5142,7 +5200,13 @@ export function Reports() {
     setMonthlyBusy(true); setMonthlyErr('');
     try {
       const { data } = await api.get('/reports/monthly', { params: monthlyParams(f) });
-      setMonthlyRows(Array.isArray(data) ? data : []);
+      if (Array.isArray(data)) {
+        setMonthlyRows(data);
+        setMonthlyLeads([]);
+      } else {
+        setMonthlyRows(Array.isArray(data?.months) ? data.months : []);
+        setMonthlyLeads(Array.isArray(data?.leads) ? data.leads : []);
+      }
     } catch (e: any) {
       setMonthlyErr(apiErr(e, 'Monthly report failed'));
     } finally { setMonthlyBusy(false); }
@@ -6034,7 +6098,7 @@ export function Reports() {
                 <button
                   type="button"
                   className="btn-secondary"
-                  disabled={monthlyBusy || monthlyRows.length === 0}
+                  disabled={monthlyBusy || monthlyLeads.length === 0 || monthlyVisibleColumns.length === 0}
                   onClick={() => dl('/reports/monthly/export', 'monthly-lead-volume.xlsx', monthlyParams(), setMonthlyErr)}
                 >
                   Download Excel
@@ -6042,7 +6106,7 @@ export function Reports() {
                 <button
                   type="button"
                   className="btn-secondary"
-                  disabled={pdfBusy || monthlyBusy || monthlyRows.length === 0}
+                  disabled={pdfBusy || monthlyBusy || monthlyLeads.length === 0 || monthlyVisibleColumns.length === 0}
                   onClick={() => void downloadPdf('monthly', monthlyFilter, setMonthlyErr)}
                 >
                   {pdfBusy ? 'Creating PDF…' : 'Download PDF'}
@@ -6054,6 +6118,25 @@ export function Reports() {
               <EmptyState title="No months in this range" hint="Pick From / To month and Apply." />
             ) : (
               <>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-graphite-500">Columns</span>
+                  {MONTHLY_LEAD_COLUMNS.map((c) => (
+                    <label key={c.key} className="flex min-h-[28px] cursor-pointer items-center gap-1.5 text-xs font-medium text-graphite-700">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-indigo-600"
+                        checked={!!monthlyColumns[c.key]}
+                        onChange={(e) => toggleMonthlyColumn(c.key, e.target.checked)}
+                      />
+                      {c.label}
+                    </label>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-x-8 gap-y-1 text-sm text-graphite-800">
+                  <span>Total Leads: <strong>{monthlyLeads.length}</strong></span>
+                  <span>Total Lead Value: <strong>{moneyCell(monthlyTotalValue)}</strong></span>
+                  <span>Total Quotation Value: <strong>{moneyCell(monthlyTotalQuotationValue)}</strong></span>
+                </div>
                 <div className="h-80">
                   <ResponsiveContainer>
                     <BarChart data={monthlyRows} margin={{ top: 22, right: 8, left: 0, bottom: 8 }}>
@@ -6070,34 +6153,48 @@ export function Reports() {
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
-                <TableScroll minWidthClass="min-w-[1000px]">
-                  <table className="w-full table-fixed text-xs text-center">
-                    <thead>
-                      <tr className="bg-[#4338ca] text-white">
-                        {['Month', 'Total Leads', 'Total Lead Value', 'In Followup', 'Meeting', 'Site Visit', 'Quotation sent', 'Not Interested', 'Sources', 'Products'].map((h, idx) => {
-                          const money = h === 'Total Lead Value';
-                          return <th key={h} className={`th !text-white ${idx === 0 ? 'sticky left-0 z-10 bg-[#4338ca]' : '!bg-transparent'} ${money ? '!text-right' : '!text-center'}`}>{money ? moneyHeader(h) : h}</th>;
-                        })}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {monthlyRows.map((row: any, i: number) => (
-                        <tr key={row.month_key || row.month} className={i % 2 ? 'bg-indigo-50/60' : 'bg-white'}>
-                          <td className={`td sticky left-0 z-10 font-medium text-center ${i % 2 ? 'bg-indigo-50' : 'bg-white'}`}>{row.month}</td>
-                          <td className="td font-bold text-center">{row.leads}</td>
-                          <td className="td !text-right whitespace-nowrap tabular-nums">{moneyCell(row.lead_value)}</td>
-                          <td className="td text-center">{row.in_followup}</td>
-                          <td className="td text-center">{row.meeting}</td>
-                          <td className="td text-center">{row.site_visit}</td>
-                          <td className="td text-center">{row.quotation_sent}</td>
-                          <td className="td text-center">{row.not_interested}</td>
-                          <td className="td text-center">{row.sources}</td>
-                          <td className="td text-center">{row.products}</td>
+                {monthlyVisibleColumns.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-red-700">Select at least one column to show the table and enable downloads.</div>
+                ) : (
+                  <TableScroll minWidthClass={monthlyVisibleColumns.length >= 9 ? 'min-w-[1100px]' : 'min-w-[640px]'}>
+                    <table className="w-full table-fixed text-xs text-center">
+                      <thead>
+                        <tr className="bg-[#4338ca] text-white">
+                          {monthlyVisibleColumns.map((c, idx) => {
+                            const money = MONTHLY_MONEY_KEYS.has(c.key);
+                            return <th key={c.key} className={`th !text-white ${idx === 0 ? 'sticky left-0 z-10 bg-[#4338ca]' : '!bg-transparent'} ${money ? '!text-right' : '!text-center'}`}>{money ? moneyHeader(c.label) : c.label}</th>;
+                          })}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </TableScroll>
+                      </thead>
+                      <tbody>
+                        {monthlyLeads.map((row: any, i: number) => (
+                          <tr key={i} className={i % 2 ? 'bg-indigo-50/60' : 'bg-white'}>
+                            {monthlyVisibleColumns.map((c, idx) => (
+                              <td
+                                key={c.key}
+                                className={`td break-words ${idx === 0 ? `sticky left-0 font-medium ${i % 2 ? 'bg-indigo-50' : 'bg-white'}` : ''} ${MONTHLY_MONEY_KEYS.has(c.key) ? '!text-right whitespace-nowrap tabular-nums' : 'text-center'}`}
+                              >
+                                {MONTHLY_MONEY_KEYS.has(c.key) ? moneyCell(row[c.key]) : (row[c.key] ?? '—')}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                        {monthlyLeads.length === 0 && (
+                          <tr>
+                            <td className="td text-center" colSpan={monthlyVisibleColumns.length}>No leads found</td>
+                          </tr>
+                        )}
+                        <tr className="border-t-2 border-indigo-200 bg-indigo-50 font-bold">
+                          {monthlyVisibleColumns.map((c, idx) => (
+                            <td key={c.key} className={`td ${idx === 0 ? 'sticky left-0 bg-indigo-50' : ''} ${MONTHLY_MONEY_KEYS.has(c.key) ? '!text-right whitespace-nowrap tabular-nums' : 'text-center'}`}>
+                              {idx === 0 ? `TOTAL · ${monthlyLeads.length} leads` : c.key === 'lead_value' ? moneyCell(monthlyTotalValue) : c.key === 'quotation_value' ? moneyCell(monthlyTotalQuotationValue) : ''}
+                            </td>
+                          ))}
+                        </tr>
+                      </tbody>
+                    </table>
+                  </TableScroll>
+                )}
               </>
             )}
           </div>

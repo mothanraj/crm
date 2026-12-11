@@ -1956,9 +1956,13 @@ def build_report_payload(db: Session, u: User, report_type: str, params: dict) -
     the same report that the on-screen table/Excel download shows.
     """
     if report_type == "monthly":
+        from app.services.report_pdf import resolve_monthly_columns
+
         start, end = _resolve_month_span(params.get("from_month"), params.get("to_month"))
         return {
             "rows": _monthly_rows(db, u, start, end),
+            "leads": _monthly_lead_rows(db, u, start, end),
+            "columns": [key for key, _ in resolve_monthly_columns(params.get("columns"))],
             "from_month": params.get("from_month"),
             "to_month": params.get("to_month"),
         }
@@ -2297,6 +2301,43 @@ def _monthly_rows(db: Session, u: User | None = None, start: date | None = None,
     return result
 
 
+def _monthly_lead_rows(db: Session, u: User | None = None, start: date | None = None, end: date | None = None):
+    """One row per lead in the month range, for the Monthly Lead Volume table."""
+    filters = [Lead.is_active.is_(True), Lead.enquiry_date.isnot(None), *_emp_clauses(u)]
+    if start:
+        filters.append(Lead.enquiry_date >= start)
+    if end:
+        filters.append(Lead.enquiry_date <= end)
+    rows = (db.query(Lead, LeadStatus.name, LeadSource.name, Product.name, User.name)
+            .outerjoin(LeadStatus, Lead.status_id == LeadStatus.id)
+            .outerjoin(LeadSource, Lead.source_id == LeadSource.id)
+            .outerjoin(Product, Lead.product_id == Product.id)
+            .outerjoin(User, Lead.primary_employee_id == User.id)
+            .filter(*filters)
+            .order_by(Lead.enquiry_date, Lead.enquiry_number)
+            .all())
+    result = []
+    for lead, status_name, source_name, product_name, employee_name in rows:
+        cars = (lead.quantity_raw or "").strip()
+        if not cars and lead.quantity_num is not None:
+            cars = str(int(lead.quantity_num))
+        result.append({
+            "enquiry": lead.enquiry_number or "—",
+            "lead": lead.customer_name or "—",
+            "company": lead.company_name or "—",
+            "cars": cars or "—",
+            "lead_value": _as_rupee(lead.lead_value),
+            # Blank (not "—") when no quotation was sent, so the cell stays empty.
+            "quotation_value": _as_rupee(lead.quotation_value) if lead.quotation_value else "",
+            "assigned": employee_name or "Unassigned",
+            "status": status_name or "—",
+            "product": product_name or "—",
+            "category": (lead.customer_review or "").strip() or "Uncategorised",
+            "source": source_name or "—",
+        })
+    return result
+
+
 @router.get("/reports/monthly")
 def monthly(
     db: Session = Depends(get_db), u: User = Depends(current_user),
@@ -2304,23 +2345,40 @@ def monthly(
 ):
     _require_reports(u)
     start, end = _resolve_month_span(from_month, to_month)
-    return _monthly_rows(db, u, start, end)
+    return {
+        "months": _monthly_rows(db, u, start, end),
+        "leads": _monthly_lead_rows(db, u, start, end),
+    }
 
 
 @router.get("/reports/monthly/export")
 def monthly_export(
     db: Session = Depends(get_db), u: User = Depends(current_user),
     from_month: str | None = None, to_month: str | None = None,
+    columns: str | None = None,
 ):
+    from app.services.report_pdf import resolve_monthly_columns
+
     _require_reports(u)
     start, end = _resolve_month_span(from_month, to_month)
-    rows = _monthly_rows(db, u, start, end)
+    cols = resolve_monthly_columns(columns)
+    keys = [key for key, _ in cols]
+    leads = _monthly_lead_rows(db, u, start, end)
+    rows = [[r[key] for key in keys] for r in leads]
+    total_row = [""] * len(keys)
+    total_row[0] = f"TOTAL · {len(leads)} leads"
+    column_formats = {}
+    for money_key in ("lead_value", "quotation_value"):
+        if money_key in keys:
+            total_row[keys.index(money_key)] = sum(int(r[money_key] or 0) for r in leads)
+            column_formats[keys.index(money_key) + 1] = _RUPEE_FORMAT
+    rows.append(total_row)
     return _xlsx_download(
         "monthly-lead-volume.xlsx",
-        ["Month", "Total Leads", "Total Lead Value", "In Followup", "Meeting", "Site Visit", "Quotation sent", "Not Interested", "Lead Sources", "Products"],
-        [[r["month"], r["leads"], r["lead_value"], r["in_followup"], r["meeting"], r["site_visit"], r["quotation_sent"], r["not_interested"], r["sources"], r["products"]] for r in rows],
+        [label for _, label in cols],
+        rows,
         title="Monthly Volume",
-        column_formats={3: _RUPEE_FORMAT},
+        column_formats=column_formats,
     )
 
 

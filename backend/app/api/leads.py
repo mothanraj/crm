@@ -1442,7 +1442,8 @@ def save_quotation_form(lid: UUID, body: QuoteFormIn, db: Session = Depends(get_
 def download_quotation_form_pdf(lid: UUID, db: Session = Depends(get_db), u: User = Depends(current_user)):
     from fastapi.responses import StreamingResponse
     from io import BytesIO
-    from app.services.quotation_form import build_quotation_form_pdf
+    from urllib.parse import quote as url_quote
+    from app.services.quotation_form import build_quotation_form_pdf, quotation_pdf_filename
 
     lead = _owned_lead(db, lid, u)
     quote = (
@@ -1455,11 +1456,15 @@ def download_quotation_form_pdf(lid: UUID, db: Session = Depends(get_db), u: Use
         raise HTTPException(400, "Save the quotation form before downloading PDF")
     payload = _quotation_form_dict(db, lead, quote)
     content = build_quotation_form_pdf(payload)
-    filename = f"{payload['quotation_number']}.pdf"
+    filename = quotation_pdf_filename(payload["quotation_number"], lead.customer_name, lead.company_name)
+    disposition = f'attachment; filename="{filename}"'
+    if not filename.isascii():
+        fallback = filename.encode("ascii", "ignore").decode()
+        disposition = f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{url_quote(filename)}"
     return StreamingResponse(
         BytesIO(content),
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": disposition},
     )
 
 
