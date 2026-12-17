@@ -541,11 +541,10 @@ def build_quotation_form_pdf(data: dict) -> bytes:
     story.append(Spacer(1, 14))
 
     _terms = [
+        "GST and Other Taxes as extra applicable.",
         "This offer is valid for 15 days only.",
         "One-year Warranty and Maintenance on the installed system.",
     ]
-    if gst_enabled:
-        _terms = ["GST and Other Taxes as extra applicable.", *_terms]
     page1_tail = [
         Paragraph("<b>General Terms &amp; Conditions:</b>", section),
         *[Paragraph(escape(f"{i}. {line}"), term_item) for i, line in enumerate(_terms, start=1)],
