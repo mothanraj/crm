@@ -1,8 +1,14 @@
 """GST enable/disable toggle on the quotation form.
 
 ON (default, incl. legacy quotations): GST 18% added, grand = excl + GST.
-OFF: GST is 0, grand = excl, and the PDF omits the GST row / GST term.
+OFF: GST is 0, grand = excl, and the PDF omits the GST 18% row.
+Either way, "GST and Other Taxes as extra applicable." is point 1 of the
+General Terms & Conditions.
 """
+import base64
+import re
+import zlib
+
 from app.schemas import QuoteFormIn
 from app.services.quotation_form import (
     build_quotation_form_pdf,
@@ -55,3 +61,29 @@ def test_quotation_pdf_builds_with_and_without_gst():
         assert pdf.startswith(b"%PDF")
     # Legacy payloads (no gst_enabled key) behave as GST ON.
     assert _pdf().startswith(b"%PDF")
+
+
+def _pdf_text(pdf: bytes) -> str:
+    """Decode ReportLab content streams (ASCII85 + Flate) to plain text."""
+    out = []
+    for m in re.finditer(rb"stream\r?\n(.*?)endstream", pdf, re.S):
+        raw = m.group(1).strip()
+        if raw.endswith(b"~>"):
+            raw = raw[:-2]
+        try:
+            decoded = zlib.decompress(base64.a85decode(raw, adobe=False))
+        except Exception:
+            continue  # e.g. embedded image streams
+        out.append(decoded.decode("latin-1", "replace"))
+    return "\n".join(out)
+
+
+def test_quotation_pdf_gst_term_is_always_point_1():
+    for enabled in (True, False):
+        text = _pdf_text(_pdf(gst_enabled=enabled))
+        p1 = text.find("1. GST and Other Taxes as extra applicable.")
+        p2 = text.find("2. This offer is valid for 15 days only.")
+        p3 = text.find("3. One-year Warranty and Maintenance on the installed system.")
+        assert -1 < p1 < p2 < p3
+        # The toggle still controls the GST 18% row / totals only.
+        assert ("GST 18%" in text) is enabled

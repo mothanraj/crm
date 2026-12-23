@@ -2209,7 +2209,7 @@ function QuotationFormModal({
                 <div>
                   <div className="font-bold mb-2">General Terms &amp; Conditions:</div>
                   <ol className="list-decimal pl-5 space-y-1">
-                    {form.gst_enabled && <li>GST and Other Taxes as extra applicable.</li>}
+                    <li>GST and Other Taxes as extra applicable.</li>
                     <li>This offer is valid for 15 days only.</li>
                     <li>One-year Warranty and Maintenance on the installed system.</li>
                   </ol>
