@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/leads", tags=["leads"])
 
 MAX_ROWS = 10000
 MAX_COLS = 40
-MAX_CELL = 2000
+MAX_CELL = 12000
 MAX_FILTERS = 20
 _ILLEGAL_XLSX_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 

@@ -4944,6 +4944,40 @@ function loadMonthlyColumns(): Record<string, boolean> {
   } catch { return defaults; }
 }
 
+/** Detailed Lead Report columns — same checkbox picker as Monthly Lead Volume. */
+const DETAILED_LEAD_COLUMNS: Array<{ key: string; label: string; cls: string; money?: boolean; nowrap?: boolean; capitalize?: boolean }> = [
+  { key: 'enquiry_number', label: 'Enquiry No', cls: '!text-center', nowrap: true },
+  { key: 'enquiry_date', label: 'Enquiry Date', cls: '!text-center', nowrap: true },
+  { key: 'customer_name', label: 'Customer', cls: '!text-left' },
+  { key: 'company_name', label: 'Company', cls: '!text-left' },
+  { key: 'email', label: 'Email', cls: '!text-left' },
+  { key: 'city', label: 'City', cls: '!text-center' },
+  { key: 'contact_number', label: 'Contact', cls: '!text-center', nowrap: true },
+  { key: 'cars', label: 'Cars', cls: '!text-center' },
+  { key: 'product', label: 'Product', cls: '!text-left' },
+  { key: 'source', label: 'Source', cls: '!text-center' },
+  { key: 'status', label: 'Current Status', cls: '!text-center' },
+  { key: 'progress', label: 'Progress', cls: '!text-left' },
+  { key: 'category', label: 'Category', cls: '!text-left' },
+  { key: 'remarks', label: 'Remarks', cls: '!text-left' },
+  { key: 'employee', label: 'Employee', cls: '!text-center', capitalize: true },
+  { key: 'lead_value', label: 'Lead Value', cls: '!text-right', money: true, nowrap: true },
+  { key: 'quotation_value', label: 'Quotation Value', cls: '!text-right', money: true, nowrap: true },
+];
+
+const DETAILED_COLUMNS_STORAGE_KEY = 'detailed-lead-columns';
+
+function loadDetailedColumns(): Record<string, boolean> {
+  const defaults: Record<string, boolean> = Object.fromEntries(DETAILED_LEAD_COLUMNS.map((c) => [c.key, true]));
+  try {
+    const raw = localStorage.getItem(DETAILED_COLUMNS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return defaults;
+    return { ...defaults, ...parsed };
+  } catch { return defaults; }
+}
+
 export function Reports() {
   const today = new Date();
   const defaultMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
@@ -5010,6 +5044,7 @@ export function Reports() {
   const [monthlyRows, setMonthlyRows] = useState<any[]>([]);
   const [monthlyLeads, setMonthlyLeads] = useState<any[]>([]);
   const [monthlyColumns, setMonthlyColumns] = useState<Record<string, boolean>>(loadMonthlyColumns);
+  const [detailedColumns, setDetailedColumns] = useState<Record<string, boolean>>(loadDetailedColumns);
   const [detailedReport, setDetailedReport] = useState<any>(null);
 
   const [lvBusy, setLvBusy] = useState(false);
@@ -5078,10 +5113,15 @@ export function Reports() {
     return p;
   };
 
-  const detailedParams = (lf: LeadFilters = detailedLeadFilters, f: ReportFilter = detailedFilter): Record<string, string> => ({
-    ...toParams(f),
-    ...leadFilterParams(lf),
-  });
+  const detailedParams = (lf: LeadFilters = detailedLeadFilters, f: ReportFilter = detailedFilter): Record<string, string> => {
+    const p: Record<string, string> = {
+      ...toParams(f),
+      ...leadFilterParams(lf),
+    };
+    const keys = DETAILED_LEAD_COLUMNS.filter((c) => detailedColumns[c.key]).map((c) => c.key);
+    if (keys.length) p.columns = keys.join(',');
+    return p;
+  };
 
   const validate = (f: ReportFilter): string | null => {
     if (f.mode === 'custom' && f.fromDate && f.toDate && f.fromDate > f.toDate) {
@@ -5202,6 +5242,16 @@ export function Reports() {
     setMonthlyColumns((cur) => {
       const next = { ...cur, [key]: checked };
       try { localStorage.setItem(MONTHLY_COLUMNS_STORAGE_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+      return next;
+    });
+  };
+
+  const detailedVisibleColumns = DETAILED_LEAD_COLUMNS.filter((c) => detailedColumns[c.key]);
+
+  const toggleDetailedColumn = (key: string, checked: boolean) => {
+    setDetailedColumns((cur) => {
+      const next = { ...cur, [key]: checked };
+      try { localStorage.setItem(DETAILED_COLUMNS_STORAGE_KEY, JSON.stringify(next)); } catch { /* private mode */ }
       return next;
     });
   };
@@ -5519,7 +5569,6 @@ export function Reports() {
       {exportStatus && (exportStatus.status === 'queued' || exportStatus.status === 'processing') && (
         <div className="text-sm text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
           Generating {exportStatus.filename || 'PDF'} in the background — {exportStatus.progress ?? 0}%.
-          The file downloads automatically when ready; you can keep using the CRM.
         </div>
       )}
 
@@ -6257,7 +6306,10 @@ export function Reports() {
               detailedFilter, setDetailedFilter, detailedBusy,
               () => loadDetailed(detailedFilter, detailedLeadFilters),
               () => {
-                const p = appliedDetailedParams;
+                const p: Record<string, string> = {
+                  ...appliedDetailedParams,
+                  ...(detailedVisibleColumns.length ? { columns: detailedVisibleColumns.map((c) => c.key).join(',') } : {}),
+                };
                 const mode = p.mode || detailedFilter.mode;
                 const name = mode === 'month'
                   ? `detailed-leads-${p.month || detailedFilter.month}.xlsx`
@@ -6266,10 +6318,17 @@ export function Reports() {
                     : `detailed-leads-${p.from_date || 'all'}_to_${p.to_date || 'all'}.xlsx`;
                 return dl('/reports/detailed-leads/export', name, p, setDetailedErr);
               },
-              !detailedReport,
+              !detailedReport || detailedVisibleColumns.length === 0,
               () => {
                 if (!detailedReport) return;
-                void downloadPdf('detailed', detailedFilter, setDetailedErr, appliedDetailedParams);
+                if (detailedVisibleColumns.length === 0) {
+                  setDetailedErr('Select at least one column to enable downloads.');
+                  return;
+                }
+                void downloadPdf('detailed', detailedFilter, setDetailedErr, {
+                  ...appliedDetailedParams,
+                  columns: detailedVisibleColumns.map((c) => c.key).join(','),
+                });
               },
             )}
             <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-white">
@@ -6380,30 +6439,30 @@ export function Reports() {
             {detailedBusy && !detailedReport ? <Spinner /> : !(detailedReport?.rows || []).length ? (
               <EmptyState title="No leads in this range" hint="Pick Weekly, Monthly, or a custom date range and Apply." />
             ) : (
-              <TableScroll minWidthClass="min-w-[1800px]">
+              <>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-graphite-500">Columns</span>
+                  {DETAILED_LEAD_COLUMNS.map((c) => (
+                    <label key={c.key} className="flex min-h-[28px] cursor-pointer items-center gap-1.5 text-xs font-medium text-graphite-700">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-slate-900"
+                        checked={!!detailedColumns[c.key]}
+                        onChange={(e) => toggleDetailedColumn(c.key, e.target.checked)}
+                      />
+                      {c.label}
+                    </label>
+                  ))}
+                </div>
+                {detailedVisibleColumns.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-red-700">Select at least one column to show the table and enable downloads.</div>
+                ) : (
+              <TableScroll minWidthClass={detailedVisibleColumns.length >= 9 ? 'min-w-[1800px]' : 'min-w-[640px]'}>
                 <table className="text-sm border-collapse table-auto">
                   <thead>
                     <tr className="bg-[#0f172a] text-white">
-                      {[
-                        { label: 'Enquiry', cls: '!text-center' },
-                        { label: 'Date', cls: '!text-center' },
-                        { label: 'Customer', cls: '!text-left' },
-                        { label: 'Company', cls: '!text-left' },
-                        { label: 'Email', cls: '!text-left' },
-                        { label: 'City', cls: '!text-center' },
-                        { label: 'Contact', cls: '!text-center' },
-                        { label: 'Cars', cls: '!text-center' },
-                        { label: 'Product', cls: '!text-left' },
-                        { label: 'Source', cls: '!text-center' },
-                        { label: 'Current status', cls: '!text-center' },
-                        { label: 'Progress', cls: '!text-left' },
-                        { label: 'Category', cls: '!text-left' },
-                        { label: 'Remarks', cls: '!text-left' },
-                        { label: 'Employee', cls: '!text-center' },
-                        { label: moneyHeader('Lead Value'), cls: '!text-right' },
-                        { label: moneyHeader('Quotation'), cls: '!text-right' },
-                      ].map((h, idx) => (
-                        <th key={h.label} className={`th !text-white !px-3 !py-2.5 whitespace-nowrap align-bottom ${idx === 0 ? 'sticky left-0 z-10 bg-[#0f172a]' : '!bg-transparent'} ${h.cls}`}>{h.label}</th>
+                      {detailedVisibleColumns.map((c, idx) => (
+                        <th key={c.key} className={`th !text-white !px-3 !py-2.5 whitespace-nowrap align-bottom ${idx === 0 ? 'sticky left-0 z-10 bg-[#0f172a]' : '!bg-transparent'} ${c.cls}`}>{c.money ? moneyHeader(c.label) : c.label}</th>
                       ))}
                     </tr>
                   </thead>
@@ -6429,36 +6488,35 @@ export function Reports() {
                         : historyLines(row.remarks);
                       const steps = Math.max(progressLines.length, categoryLines.length, remarkLines.length, 1);
                       const step = (lines: string[], index: number) => (
-                        <div key={index} className="h-6 leading-6 max-w-[260px] truncate" title={lines[index] || ''}>
+                        <div key={index} className="min-h-6 leading-6 max-w-[320px] break-words whitespace-pre-wrap" title={lines[index] || ''}>
                           {lines[index] || (index === 0 && !lines.length ? '—' : '\u00a0')}
                         </div>
                       );
                       const cell = 'td !px-3 !py-2 align-top break-words';
+                      const stepped = (lines: string[]) => Array.from({ length: steps }, (_, index) => step(lines, index));
                       return (
                         <tr key={`${row.enquiry_number}-${i}`} className={i % 2 ? 'bg-slate-50' : 'bg-white'}>
-                          <td className={`${cell} sticky left-0 z-10 !text-center font-medium whitespace-nowrap ${i % 2 ? 'bg-slate-50' : 'bg-white'}`}>{row.enquiry_number}</td>
-                          <td className={`${cell} !text-center whitespace-nowrap`}>{row.enquiry_date}</td>
-                          <td className={`${cell} !text-left`}>{row.customer_name}</td>
-                          <td className={`${cell} !text-left`}>{row.company_name}</td>
-                          <td className={`${cell} !text-left`}>{row.email}</td>
-                          <td className={`${cell} !text-center`}>{row.city}</td>
-                          <td className={`${cell} !text-center whitespace-nowrap`}>{row.contact_number}</td>
-                          <td className={`${cell} !text-center`}>{row.cars}</td>
-                          <td className={`${cell} !text-left`}>{row.product}</td>
-                          <td className={`${cell} !text-center`}>{row.source}</td>
-                          <td className={`${cell} !text-center`}>{row.status}</td>
-                          <td className={`${cell} !text-left`}>{Array.from({ length: steps }, (_, index) => step(progressLines, index))}</td>
-                          <td className={`${cell} !text-left`}>{Array.from({ length: steps }, (_, index) => step(categoryLines, index))}</td>
-                          <td className={`${cell} !text-left`}>{Array.from({ length: steps }, (_, index) => step(remarkLines, index))}</td>
-                          <td className={`${cell} !text-center capitalize`}>{row.employee}</td>
-                          <td className={`${cell} !text-right !tabular-nums font-semibold whitespace-nowrap`}>{moneyCell(row.lead_value)}</td>
-                          <td className={`${cell} !text-right !tabular-nums whitespace-nowrap`}>{moneyCell(row.quotation_value)}</td>
+                          {detailedVisibleColumns.map((c, idx) => {
+                            let content: any = row[c.key] ?? '—';
+                            if (c.money) content = moneyCell(row[c.key]);
+                            else if (c.key === 'progress') content = stepped(progressLines);
+                            else if (c.key === 'category') content = stepped(categoryLines);
+                            else if (c.key === 'remarks') content = stepped(remarkLines);
+                            return (
+                              <td
+                                key={c.key}
+                                className={`${cell} ${c.cls} ${idx === 0 ? `sticky left-0 z-10 font-medium ${i % 2 ? 'bg-slate-50' : 'bg-white'}` : ''} ${c.nowrap ? 'whitespace-nowrap' : ''} ${c.capitalize ? 'capitalize' : ''} ${c.money ? `!tabular-nums ${c.key === 'lead_value' ? 'font-semibold' : ''}` : ''}`}
+                              >{content}</td>
+                            );
+                          })}
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
               </TableScroll>
+                )}
+              </>
             )}
           </div>
         </div>

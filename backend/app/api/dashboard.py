@@ -2007,10 +2007,14 @@ def build_report_payload(db: Session, u: User, report_type: str, params: dict) -
             starred=params.get("starred", ""),
             sort=params.get("sort", ""),
         )
-        return _detailed_leads_payload(
+        from app.services.report_pdf import resolve_detailed_columns
+
+        payload = _detailed_leads_payload(
             db, start, end, params.get("from_month"), params.get("to_month"),
             resolved, lead_filters,
         )
+        payload["columns"] = [key for key, _ in resolve_detailed_columns(params.get("columns"))]
+        return payload
     start, end, resolved = _resolve_range(
         params.get("mode", "custom"), params.get("month"), params.get("from_date"),
         params.get("to_date"), params.get("week"), params.get("year"),
@@ -2038,6 +2042,7 @@ def report_pdf(
     from_date: str | None = None, to_date: str | None = None,
     from_month: str | None = None, to_month: str | None = None,
     sort: str = Query(""),
+    columns: str | None = None,
     lead_filters: dict = Depends(_detailed_lead_filters),
 ):
     """Queue a PDF instead of rendering it inside the HTTP request.
@@ -2061,6 +2066,8 @@ def report_pdf(
         "to_month": to_month or "",
         "sort": sort or "",
     }
+    if columns:
+        params["columns"] = columns
     for key, value in lead_filters.items():
         if value is not None:
             params[key] = str(value)
@@ -2693,25 +2700,28 @@ def detailed_leads_export(
     from_month: str | None = None,
     to_month: str | None = None,
     year: str | None = None,
+    columns: str | None = None,
     lead_filters: dict = Depends(_detailed_lead_filters),
 ):
+    from app.services.report_pdf import DETAILED_MONEY_KEYS, resolve_detailed_columns
+
     _require_reports(u)
     start, end, resolved = _resolve_detailed_range(mode, month, week, from_date, to_date, from_month, to_month, year)
     payload = _detailed_leads_payload(db, start, end, from_month, to_month, resolved, lead_filters)
-    headers = [
-        "Enquiry No", "Enquiry Date", "Customer", "Company", "City", "Contact", "Email",
-        "Cars", "Product", "Source", "Current Status", "Progress", "Category", "Employee",
-        "Lead Value", "Quotation Value", "Remarks",
-    ]
+    cols = resolve_detailed_columns(columns)
+    keys = [key for key, _ in cols]
+    headers = [label for _, label in cols]
     body = [[
-        r["enquiry_number"], r["enquiry_date"], r["customer_name"], r["company_name"], r["city"],
-        r["contact_number"], r["email"], r["cars"], r["product"], r["source"], r["status"],
-        r["progress"], r["category"], r["employee"], _money_number(r["lead_value"]),
-        _money_number(r["quotation_value"]), r["remarks"],
+        _money_number(r[key]) if key in DETAILED_MONEY_KEYS else r[key]
+        for key in keys
     ] for r in payload["rows"]]
+    column_formats = {
+        keys.index(money_key) + 1: _RUPEE_FORMAT
+        for money_key in DETAILED_MONEY_KEYS if money_key in keys
+    }
     return _xlsx_download(
         "detailed-lead-report.xlsx", headers, body, title="Detailed Lead Report",
-        column_formats={15: _RUPEE_FORMAT, 16: _RUPEE_FORMAT},
+        column_formats=column_formats,
     )
 
 

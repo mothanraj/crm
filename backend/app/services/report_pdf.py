@@ -1347,6 +1347,63 @@ AMBER = colors.HexColor("#b45309")
 INDIGO = colors.HexColor("#4338ca")
 SLATE = colors.HexColor("#0f172a")
 
+DETAILED_LEAD_COLUMNS = [
+    ("enquiry_number", "Enquiry No"),
+    ("enquiry_date", "Enquiry Date"),
+    ("customer_name", "Customer"),
+    ("company_name", "Company"),
+    ("email", "Email"),
+    ("city", "City"),
+    ("contact_number", "Contact"),
+    ("cars", "Cars"),
+    ("product", "Product"),
+    ("source", "Source"),
+    ("status", "Current Status"),
+    ("progress", "Progress"),
+    ("category", "Category"),
+    ("remarks", "Remarks"),
+    ("employee", "Employee"),
+    ("lead_value", "Lead Value"),
+    ("quotation_value", "Quotation Value"),
+]
+DETAILED_LEAD_COLUMN_KEYS = tuple(key for key, _ in DETAILED_LEAD_COLUMNS)
+DETAILED_MONEY_KEYS = ("lead_value", "quotation_value")
+_DETAILED_LEFT_KEYS = {
+    "customer_name", "company_name", "email", "product",
+    "progress", "category", "remarks",
+}
+_DETAILED_COLUMN_WEIGHTS = {
+    "enquiry_number": 0.07, "enquiry_date": 0.06, "customer_name": 0.07,
+    "company_name": 0.07, "email": 0.08, "city": 0.04, "contact_number": 0.05,
+    "cars": 0.03, "product": 0.07, "source": 0.05, "status": 0.05,
+    "progress": 0.07, "category": 0.07, "remarks": 0.09, "employee": 0.06,
+    "lead_value": 0.06, "quotation_value": 0.07,
+}
+# Friendly/short names accepted alongside the canonical row-field keys.
+_DETAILED_COLUMN_ALIASES = {
+    "enquiry": "enquiry_number",
+    "enquiry_no": "enquiry_number",
+    "date": "enquiry_date",
+    "customer": "customer_name",
+    "company": "company_name",
+    "contact": "contact_number",
+    "current_status": "status",
+    "assigned": "employee",
+    "quotation": "quotation_value",
+}
+
+
+def resolve_detailed_columns(raw=None) -> list[tuple[str, str]]:
+    """Checked detailed-report columns (canonical order); all when absent/unknown."""
+    if not raw:
+        return list(DETAILED_LEAD_COLUMNS)
+    wanted = {
+        _DETAILED_COLUMN_ALIASES.get(str(p).strip(), str(p).strip())
+        for p in (raw.split(",") if isinstance(raw, str) else raw)
+    }
+    cols = [(k, label) for k, label in DETAILED_LEAD_COLUMNS if k in wanted]
+    return cols or list(DETAILED_LEAD_COLUMNS)
+
 
 def build_detailed_leads_pdf(payload: dict) -> bytes:
     title = "Detailed Lead Report"
@@ -1375,9 +1432,10 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
         textColor=colors.HexColor("#334155"),
     )
 
-    def lines(text, limit: int = 600, max_lines: int = 12) -> str:
-        # Cap pathological cells so a single row can never be taller than a
-        # page (ReportLab raises LayoutError for an unsplittable tall row).
+    def lines(text, limit: int = 12000, max_lines: int = 120) -> str:
+        # Generous caps: real follow-up histories print in full, while truly
+        # pathological cells stay bounded so a single row can never be taller
+        # than a page (ReportLab raises LayoutError for an unsplittable tall row).
         raw = _pdf_text(text)
         if len(raw) > limit:
             raw = raw[:limit].rstrip() + " … (truncated)"
@@ -1412,35 +1470,24 @@ def build_detailed_leads_pdf(payload: dict) -> bytes:
         story.append(Paragraph(escape(f"Filters: {summary}"), meta))
     story.append(Spacer(1, 8))
 
-    headers = [
-        "Enquiry", "Date", "Customer", "City", "Contact", "Email", "Cars", "Product", "Source",
-        "Status", "Progress", "Category", "Remarks", "Employee", "Lead Value", "Quotation",
-    ]
-    rows = [[Paragraph(h, header) for h in headers]]
+    columns = resolve_detailed_columns(payload.get("columns"))
+    keys = [key for key, _ in columns]
+
+    def _cell_for(key, row):
+        value = row.get(key)
+        if key in DETAILED_MONEY_KEYS:
+            return Paragraph(_inr(value) if value not in (None, "—", "") else "—", cell)
+        style = cell_left if key in _DETAILED_LEFT_KEYS else cell
+        return Paragraph(lines(value), style)
+
+    rows = [[Paragraph(label, header) for _, label in columns]]
     for row in payload.get("rows") or []:
-        rows.append([
-            Paragraph(lines(row.get("enquiry_number")), cell),
-            Paragraph(lines(row.get("enquiry_date")), cell),
-            Paragraph(lines(row.get("customer_name")), cell_left),
-            Paragraph(lines(row.get("city")), cell),
-            Paragraph(lines(row.get("contact_number")), cell),
-            Paragraph(lines(row.get("email")), cell_left),
-            Paragraph(lines(row.get("cars")), cell),
-            Paragraph(lines(row.get("product")), cell_left),
-            Paragraph(lines(row.get("source")), cell),
-            Paragraph(lines(row.get("status")), cell),
-            Paragraph(lines(row.get("progress")), cell_left),
-            Paragraph(lines(row.get("category")), cell_left),
-            Paragraph(lines(row.get("remarks")), cell_left),
-            Paragraph(lines(row.get("employee")), cell),
-            Paragraph(_inr(row.get("lead_value")) if row.get("lead_value") not in (None, "—", "") else "—", cell),
-            Paragraph(_inr(row.get("quotation_value")) if row.get("quotation_value") not in (None, "—", "") else "—", cell),
-        ])
+        rows.append([_cell_for(key, row) for key in keys])
     if len(rows) == 1:
-        rows.append([Paragraph("No leads found", cell), *[Paragraph("—", cell) for _ in range(15)]])
+        rows.append([Paragraph("No leads found", cell), *[Paragraph("—", cell) for _ in range(len(keys) - 1)]])
 
     usable = width - 28
-    weights = [0.07, 0.06, 0.07, 0.04, 0.05, 0.08, 0.03, 0.07, 0.05, 0.05, 0.07, 0.07, 0.09, 0.06, 0.06, 0.07]
+    weights = [_DETAILED_COLUMN_WEIGHTS.get(key, 0.06) for key in keys]
     total_weight = sum(weights)
     col_w = [usable * w / total_weight for w in weights]
     table = Table(rows, colWidths=col_w, repeatRows=1, splitInRow=1, hAlign="CENTER")
@@ -1686,8 +1733,9 @@ def build_lead_grid_pdf(headers, rows, filters=None, title="Leads") -> bytes:
 
     Column widths are weighted by header type so long text (remarks, customer
     details) gets more room than narrow transactional columns. Every cell is
-    escaped and line-wrapped; an oversized cell is truncated so a single row
-    can never exceed one page.
+    escaped and line-wrapped. A generous cap (12,000 chars) keeps real
+    follow-up histories whole while bounding pathological cells; the table
+    splits tall rows across pages.
     """
     buffer = BytesIO()
     width, height = landscape(A4)
@@ -1713,8 +1761,8 @@ def build_lead_grid_pdf(headers, rows, filters=None, title="Leads") -> bytes:
 
     def lines(value) -> str:
         text = _pdf_text(pdf_safe(value))
-        if len(text) > 600:
-            text = text[:600] + "... (truncated)"
+        if len(text) > 12000:
+            text = text[:12000] + "... (truncated)"
         return "<br/>".join(escape(part) for part in text.split("\n"))
 
     story = []
@@ -1735,7 +1783,7 @@ def build_lead_grid_pdf(headers, rows, filters=None, title="Leads") -> bytes:
         else:
             weights.append(1.0)
     scale = (width - 28) / sum(weights)
-    table = Table(table_rows, colWidths=[w * scale for w in weights], repeatRows=1, hAlign="CENTER")
+    table = Table(table_rows, colWidths=[w * scale for w in weights], repeatRows=1, splitInRow=1, hAlign="CENTER")
     style = _data_table_style(SLATE)
     style.add("FONTSIZE", (0, 1), (-1, -1), 6)
     style.add("VALIGN", (0, 0), (-1, -1), "TOP")
