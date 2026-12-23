@@ -200,6 +200,37 @@ class Quotation(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
 
 
+class QuotationTemplate(Base):
+    """Standalone employee quotation template (not tied to a lead).
+
+    REF series is separate from lead quotations: EEPL{DDMM}Q{seq}R{rev},
+    seq starting at 0. ``payload`` holds the full JSON snapshot (common
+    fields + options) exactly as saved; the admin Quotation Report expands
+    it into one row per option.
+    """
+
+    # Distinct name: the deployed DB already has an unrelated
+    # ``quotation_templates`` (name/config) table from another feature.
+    __tablename__ = "employee_quotation_templates"
+    id: Mapped[uuid.UUID] = _pk()
+    quotation_number: Mapped[str] = mapped_column(Text, unique=True, index=True)
+    seq: Mapped[int] = mapped_column(Integer, unique=True, index=True)
+    revision: Mapped[str] = mapped_column(Text, default="R0")
+    quotation_date: Mapped[datetime | None] = mapped_column(Date, nullable=True, index=True)
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    to_name: Mapped[str] = mapped_column(Text, default="")
+    payload: Mapped[str] = mapped_column(Text, default="")
+    # Snapshot of the last DOWNLOADED revision. The admin Quotation Report
+    # reflects only this — saved-but-never-downloaded edits stay hidden
+    # until the employee downloads that revision.
+    downloaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    downloaded_ref: Mapped[str] = mapped_column(Text, default="")
+    downloaded_payload: Mapped[str] = mapped_column(Text, default="")
+    downloaded_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = _ts()
+    updated_at: Mapped[datetime] = _ts_updated()
+
+
 class LeadDocument(Base):
     __tablename__ = "lead_documents"
     id: Mapped[uuid.UUID] = _pk()

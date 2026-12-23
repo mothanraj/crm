@@ -22,7 +22,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
 
-from app.models import Lead, Quotation
+from app.models import Lead, Quotation, QuotationTemplate
 
 
 LOGO = Path(__file__).resolve().parents[1] / "assets" / "company-logo.jpg"
@@ -124,13 +124,56 @@ def build_quotation_ref(ddmm: str, seq: int, revision: str = "R0") -> str:
     return f"EEPLCP{ddmm}Q{int(seq)}{rev}"
 
 
+def next_template_seq(db: Session) -> int:
+    """Next standalone-template Q number. Separate series starting at 0."""
+    mx = -1
+    for (seq,) in db.query(QuotationTemplate.seq).all():
+        try:
+            if seq is not None and int(seq) > mx:
+                mx = int(seq)
+        except (TypeError, ValueError):
+            continue
+    return mx + 1
+
+
+def build_template_ref(ddmm: str, seq: int, revision: str = "R0") -> str:
+    """Template REF: EEPL{DDMM}Q{seq}R{rev} (no CP — separate from lead REFs)."""
+    rev = (revision or "R0").strip().upper()
+    if not rev.startswith("R"):
+        rev = f"R{rev}"
+    return f"EEPL{ddmm}Q{int(seq)}{rev}"
+
+
+def bump_revision(current: str | None) -> str:
+    raw = (current or "R0").strip().upper()
+    if raw.startswith("R") and raw[1:].isdigit():
+        return f"R{int(raw[1:]) + 1}"
+    return "R1"
+
+
 _INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+
+
+def first_to_line(text=None) -> str:
+    """First non-empty line of a multi-line To field (the customer/company name).
+
+    Blank leading lines are skipped and the ``—`` placeholder printed when no
+    name was ever filled counts as empty, so callers can fall back to lead names.
+    """
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if line and line != "—":
+            return line
+    return ""
 
 
 def quotation_pdf_filename(quotation_number: str, customer_name=None, company_name=None) -> str:
     """Download name: ``{number} - {enquirer or company}.pdf``; plain number when no name."""
     number = (quotation_number or "quotation").strip()
-    name = (customer_name or "").strip() or (company_name or "").strip()
+    name = next(
+        (c.strip() for c in (customer_name, company_name) if (c or "").strip() and (c or "").strip() != "—"),
+        "",
+    )
     name = _INVALID_FILENAME_CHARS.sub(" ", name)
     name = " ".join(name.split()).rstrip(" .")[:80].rstrip(" .")
     if not name:
@@ -424,8 +467,6 @@ def build_quotation_form_pdf(data: dict) -> bytes:
     gst_enabled = data.get("gst_enabled", True) is not False
     totals = calc_form_totals(unit_cost, units, extra_lines, gst_enabled=gst_enabled)
     totals = {key: value * table_copies for key, value in totals.items()}
-    gst = totals["gst"]
-    grand = totals["grand_total"]
 
     story = []
     ref_date = Table(
@@ -462,82 +503,131 @@ def build_quotation_form_pdf(data: dict) -> bytes:
         story.extend(_multiline_paras(intro, intro_style))
     story.append(Spacer(1, 14))
 
-    line_rows = [[
-        Paragraph("1", cell),
-        Paragraph(desc, cell_left),
-        Paragraph(_inr_indian(unit_cost), cell),
-        Paragraph(str(int(units) if units == int(units) else units), cell),
-        Paragraph(_inr_indian(round(unit_cost * units)), cell),
-    ]]
-    for index, line in enumerate(extra_lines, start=2):
-        if isinstance(line, dict):
-            line_desc = str(line.get("description") or "")
-            line_cost = float(line.get("unit_cost") or 0)
-            line_units = float(line.get("units") or 0)
-        else:
-            line_desc = str(getattr(line, "description", "") or "")
-            line_cost = float(getattr(line, "unit_cost", 0) or 0)
-            line_units = float(getattr(line, "units", 0) or 0)
-        if line_units <= 0 and line_cost:
-            line_units = 1
-        line_rows.append([
-            Paragraph(str(index), cell),
-            Paragraph(escape(line_desc), cell_left),
-            Paragraph(_inr_indian(line_cost), cell),
-            Paragraph(str(int(line_units) if line_units == int(line_units) else line_units), cell),
-            Paragraph(_inr_indian(round(line_cost * line_units)), cell),
-        ])
-    rows = [
-        [
-            Paragraph("S. No", head),
-            Paragraph("Description", head),
-            Paragraph("Unit Cost (INR)", head),
-            Paragraph("No of Units", head),
-            Paragraph("Total Cost (INR)", head),
-        ],
-        *line_rows,
-        [
-            Paragraph("", cell),
-            Paragraph("<b>Total</b>", cell_left),
-            Paragraph("", cell),
-            Paragraph("", cell),
-            Paragraph(f"<b>{_inr_indian(totals['amount_excl'])}</b>", cell),
-        ],
-        *([[
-            Paragraph("", cell),
-            Paragraph("GST 18%", cell_left),
-            Paragraph("", cell),
-            Paragraph("", cell),
-            Paragraph(_inr_indian(gst), cell),
-        ]] if gst_enabled else []),
-        [
-            Paragraph("", cell),
-            Paragraph("<b>GRAND TOTAL (INR)</b>", cell_left),
-            Paragraph("", cell),
-            Paragraph("", cell),
-            Paragraph(f"<b>{_inr_indian(grand)}</b>", cell),
-        ],
-    ]
     usable = width - 36 * mm
-    table = Table(
-        rows,
-        colWidths=[usable * 0.08, usable * 0.42, usable * 0.18, usable * 0.14, usable * 0.18],
-    )
-    # Comfortable row height; page-1 Terms + Customer Scope stay together.
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#94a3b8")),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 7),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-        ("LEFTPADDING", (0, 0), (-1, -1), 5),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#e2e8f0")),
-    ]))
-    for table_index in range(table_copies):
-        if table_index:
-            story.append(PageBreak())
-        story.append(table)
+
+    def _pricing_table(opt_desc, opt_cost, opt_units, opt_extra, opt_totals, opt_gst_enabled, cell_pad=7):
+        line_rows = [[
+            Paragraph("1", cell),
+            Paragraph(opt_desc, cell_left),
+            Paragraph(_inr_indian(opt_cost), cell),
+            Paragraph(str(int(opt_units) if opt_units == int(opt_units) else opt_units), cell),
+            Paragraph(_inr_indian(round(opt_cost * opt_units)), cell),
+        ]]
+        for index, line in enumerate(opt_extra, start=2):
+            if isinstance(line, dict):
+                line_desc = str(line.get("description") or "")
+                line_cost = float(line.get("unit_cost") or 0)
+                line_units = float(line.get("units") or 0)
+            else:
+                line_desc = str(getattr(line, "description", "") or "")
+                line_cost = float(getattr(line, "unit_cost", 0) or 0)
+                line_units = float(getattr(line, "units", 0) or 0)
+            if line_units <= 0 and line_cost:
+                line_units = 1
+            line_rows.append([
+                Paragraph(str(index), cell),
+                Paragraph(escape(line_desc), cell_left),
+                Paragraph(_inr_indian(line_cost), cell),
+                Paragraph(str(int(line_units) if line_units == int(line_units) else line_units), cell),
+                Paragraph(_inr_indian(round(line_cost * line_units)), cell),
+            ])
+        rows = [
+            [
+                Paragraph("S. No", head),
+                Paragraph("Description", head),
+                Paragraph("Unit Cost (INR)", head),
+                Paragraph("No of Units", head),
+                Paragraph("Total Cost (INR)", head),
+            ],
+            *line_rows,
+            [
+                Paragraph("", cell),
+                Paragraph("<b>Total</b>", cell_left),
+                Paragraph("", cell),
+                Paragraph("", cell),
+                Paragraph(f"<b>{_inr_indian(opt_totals['amount_excl'])}</b>", cell),
+            ],
+            *([[
+                Paragraph("", cell),
+                Paragraph("GST 18%", cell_left),
+                Paragraph("", cell),
+                Paragraph("", cell),
+                Paragraph(_inr_indian(opt_totals["gst"]), cell),
+            ]] if opt_gst_enabled else []),
+            [
+                Paragraph("", cell),
+                Paragraph("<b>GRAND TOTAL (INR)</b>", cell_left),
+                Paragraph("", cell),
+                Paragraph("", cell),
+                Paragraph(f"<b>{_inr_indian(opt_totals['grand_total'])}</b>", cell),
+            ],
+        ]
+        # repeatRows: a long table that flows onto the next page repeats its
+        # header row there instead of continuing headerless.
+        pricing_table = Table(
+            rows,
+            colWidths=[usable * 0.08, usable * 0.42, usable * 0.18, usable * 0.14, usable * 0.18],
+            repeatRows=1,
+        )
+        # Comfortable row height; page-1 Terms + Customer Scope stay together.
+        pricing_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#94a3b8")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), cell_pad),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), cell_pad),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#e2e8f0")),
+        ]))
+        return pricing_table
+
+    raw_options = data.get("options")
+    template_multi = False
+    option_count = 0
+    if isinstance(raw_options, list) and raw_options:
+        # Standalone template: independent Option N tables, each with its
+        # own totals (never multiplied or summed across options).
+        # Pagination (multi-option): two tables per page — Options 1+2 on
+        # page 1, 3+4 on page 2, 5+6 on page 3, … Single-option keeps the
+        # original spacing/flow.
+        options_list = raw_options
+        option_count = len(options_list)
+        template_multi = option_count >= 2
+        option_head = ParagraphStyle(
+            "option_head", parent=bold, fontSize=12, leading=16,
+            spaceBefore=2 if template_multi else 6, spaceAfter=5 if template_multi else 8,
+        )
+        for opt_index, opt in enumerate(options_list):
+            if opt_index >= 2 and opt_index % 2 == 0:
+                story.append(PageBreak())
+            get = (lambda k, d="": opt.get(k, d) if isinstance(opt, dict) else getattr(opt, k, d))
+            heading = str(get("heading") or f"Option {opt_index + 1}").strip() or f"Option {opt_index + 1}"
+            heading_para = Paragraph(f"<b>{escape(heading)}</b>", option_head)
+            opt_desc_raw = str(get("product_description") or "").strip()
+            opt_desc = escape(opt_desc_raw) if opt_desc_raw else desc
+            opt_cost = float(get("unit_cost", 0) or 0)
+            opt_units = float(get("units", 0) or 0)
+            opt_extra = get("extra_lines", []) or []
+            opt_gst = get("gst_enabled", True) is not False
+            opt_totals = calc_form_totals(opt_cost, opt_units, opt_extra, gst_enabled=opt_gst)
+            pricing_table = _pricing_table(
+                opt_desc, opt_cost, opt_units, opt_extra, opt_totals, opt_gst,
+                cell_pad=5 if template_multi else 7,
+            )
+            if opt_index % 2 == 1:
+                # Keep the second table of each pair with its heading (moves as
+                # one block only if a very long table cannot fit on the page).
+                story.append(KeepTogether([heading_para, pricing_table]))
+            else:
+                story.append(heading_para)
+                story.append(pricing_table)
+    else:
+        table = _pricing_table(desc, unit_cost, units, extra_lines, totals, gst_enabled)
+        for table_index in range(table_copies):
+            if table_index:
+                story.append(PageBreak())
+            story.append(table)
     story.append(Spacer(1, 14))
 
     _terms = [
@@ -545,11 +635,25 @@ def build_quotation_form_pdf(data: dict) -> bytes:
         "This offer is valid for 15 days only.",
         "One-year Warranty and Maintenance on the installed system.",
     ]
+    # 2-option templates put ALL remaining content on page 2, so that page
+    # uses compact spacing (everything else keeps the original styles).
+    compact2 = template_multi and option_count == 2
+    section_use = ParagraphStyle(
+        "section_c", parent=bold, fontSize=11, leading=15, spaceBefore=0, spaceAfter=4,
+    ) if compact2 else section
+    scope_section_use = ParagraphStyle(
+        "scope_section_c", parent=section_use, spaceBefore=6, spaceAfter=4,
+    ) if compact2 else scope_section
+    page2_section_use = ParagraphStyle(
+        "page2_section_c", parent=section_use, spaceBefore=6, spaceAfter=4,
+    ) if compact2 else page2_section
+    term_item_use = ParagraphStyle("term_item_c", parent=small, spaceAfter=2) if compact2 else term_item
+    page2_item_use = ParagraphStyle("page2_item_c", parent=small, spaceAfter=2) if compact2 else page2_item
     page1_tail = [
-        Paragraph("<b>General Terms &amp; Conditions:</b>", section),
-        *[Paragraph(escape(f"{i}. {line}"), term_item) for i, line in enumerate(_terms, start=1)],
-        Paragraph("<b>Customer Scope:</b>", scope_section),
-        *[Paragraph(escape(line), term_item) for line in [
+        Paragraph("<b>General Terms &amp; Conditions:</b>", section_use),
+        *[Paragraph(escape(f"{i}. {line}"), term_item_use) for i, line in enumerate(_terms, start=1)],
+        Paragraph("<b>Customer Scope:</b>", scope_section_use),
+        *[Paragraph(escape(line), term_item_use) for line in [
             "1. Approval from the Competent Authority. Site Clearance if required.",
             "2. Civil Foundations, Civil Works and Cladding are Additional",
             "3. 3 Phase Power Supply. Stabilized Power & dedicated Earth for installation and operation to be provided by the Client.",
@@ -558,33 +662,49 @@ def build_quotation_form_pdf(data: dict) -> bytes:
         # Small gap only — Payment Terms begin on the next page (same as the Word file).
         Spacer(1, 6),
     ]
+    if template_multi and option_count == 2:
+        # 2-option template: both tables fill page 1; Terms/Scope start page 2
+        # (followed by Payment/Delivery/Post Warranty on the same page).
+        story.append(PageBreak())
     story.append(KeepTogether(page1_tail))
 
-    story.append(PageBreak())
-    story.append(Paragraph("<b>Payment Terms:</b>", first_page2))
-    story.extend(_multiline_paras(payment_terms, page2_item))
-    story.append(Paragraph("<b>Delivery Period:</b>", page2_section))
-    story.extend(_multiline_paras(delivery_period, page2_item))
-    story.append(Paragraph("<b>Post Warranty:</b>", page2_section))
-    story.extend(_multiline_paras(post_warranty, page2_item))
-
-    story.append(Spacer(1, 18))
-    story.append(Paragraph("Regards,", ParagraphStyle("regards", parent=body, spaceAfter=6)))
-    story.append(Paragraph(
-        "For, <b>ESTAR ENGINEERS PRIVATE LIMITED</b>",
-        ParagraphStyle("for_co", parent=body, spaceAfter=6),
-    ))
-    if SIGNATURE_IMG.exists():
-        story.append(Image(str(SIGNATURE_IMG), width=22 * mm, height=24 * mm, kind="proportional", hAlign="LEFT"))
-        story.append(Spacer(1, 6))
+    if template_multi and option_count == 2:
+        # 2-option page 2 continues straight into Payment Terms (no break);
+        # signature/banking follow on the same page below.
+        pass
     else:
-        story.append(Spacer(1, 16))
-    story.append(Paragraph("<b>JAYARAMAN K</b>", ParagraphStyle("sign_name", parent=bold, spaceAfter=2)))
-    story.append(Paragraph(
+        story.append(PageBreak())
+    story.append(Paragraph("<b>Payment Terms:</b>", first_page2))
+    story.extend(_multiline_paras(payment_terms, page2_item_use))
+    story.append(Paragraph("<b>Delivery Period:</b>", page2_section_use))
+    story.extend(_multiline_paras(delivery_period, page2_item_use))
+    story.append(Paragraph("<b>Post Warranty:</b>", page2_section_use))
+    story.extend(_multiline_paras(post_warranty, page2_item_use))
+
+    if compact2:
+        # 2-option template: Signature/Banking follow on the same page 2
+        # (flows to page 3 only if custom text makes page 2 overflow).
+        story.append(Spacer(1, 10))
+    else:
+        story.append(Spacer(1, 18))
+    tail_sign = [
+        Paragraph("Regards,", ParagraphStyle("regards", parent=body, spaceAfter=6)),
+        Paragraph(
+            "For, <b>ESTAR ENGINEERS PRIVATE LIMITED</b>",
+            ParagraphStyle("for_co", parent=body, spaceAfter=6),
+        ),
+    ]
+    if SIGNATURE_IMG.exists():
+        tail_sign.append(Image(str(SIGNATURE_IMG), width=22 * mm, height=(18 * mm if compact2 else 24 * mm), kind="proportional", hAlign="LEFT"))
+        tail_sign.append(Spacer(1, 6))
+    else:
+        tail_sign.append(Spacer(1, 16))
+    tail_sign.append(Paragraph("<b>JAYARAMAN K</b>", ParagraphStyle("sign_name", parent=bold, spaceAfter=2)))
+    tail_sign.append(Paragraph(
         "<b>Director</b>",
         ParagraphStyle("director", parent=bold, fontSize=9.5, leading=12, spaceAfter=14),
     ))
-    story.append(Paragraph("<b>BANKING DETAILS:</b>", ParagraphStyle(
+    tail_sign.append(Paragraph("<b>BANKING DETAILS:</b>", ParagraphStyle(
         "bank_head", parent=bold, leading=16, spaceAfter=4,
     )))
     bank_line = ParagraphStyle("bank_line", parent=small, leading=16, spaceAfter=2)
@@ -595,7 +715,8 @@ def build_quotation_form_pdf(data: dict) -> bytes:
         "Branch Name: Chennai",
         "Any RTGS/NEFT to our IFSC code: DBSS0IN0428",
     ]:
-        story.append(Paragraph(escape(line), bank_line))
+        tail_sign.append(Paragraph(escape(line), bank_line))
+    story.extend(tail_sign)
 
     doc.build(story, onFirstPage=_draw_letterhead_page, onLaterPages=_draw_letterhead_page)
     return buffer.getvalue()

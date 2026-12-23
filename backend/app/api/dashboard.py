@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.deps import current_user
 from app.db.session import get_db
-from app.models import DailyRemark, DailyTileOverride, Lead, LeadActivity, LeadAssignment, LeadSource, LeadStatus, LeadStatusHistory, Notification, Product, Quotation, SiteVisit, User
+from app.models import DailyRemark, DailyTileOverride, Lead, LeadActivity, LeadAssignment, LeadSource, LeadStatus, LeadStatusHistory, Notification, Product, Quotation, QuotationTemplate, SiteVisit, User
 from app.schemas import DailyRemarkIn, DailyRemarkUpdate, DailyTileIn
 from app.services.normalize import CANONICAL_PRODUCTS, CANONICAL_SOURCES, canonical_source
 from app.services.pricing import PRODUCT_PRICES, calc_lead_value, price_for_product
@@ -1351,7 +1351,81 @@ def _as_rupee_int(v) -> int:
         return 0
 
 
+def _as_unit_count(v):
+    """Whole units/cars for the quotation report (avoids JSON ``2.0``)."""
+    if v is None or v == "":
+        return None
+    try:
+        return int(round(float(v)))
+    except (TypeError, ValueError):
+        return None
+
+
 QUOTATION_SORTS = ("grand_total_asc", "grand_total_desc")
+
+
+def _template_report_rows(db: Session, start: date | None, end: date | None) -> tuple[list[dict], int]:
+    """Standalone template rows for the Quotation Report: one row per option.
+
+    Only DOWNLOADED templates appear, using the snapshot taken at download
+    time — saved-but-not-downloaded edits stay hidden until downloaded.
+    Amounts are recomputed per option from that snapshot.
+    Returns (rows, template_document_count_in_range).
+    """
+    import json
+
+    from app.services.quotation_form import calc_form_totals
+
+    rows: list[dict] = []
+    documents = 0
+    templates = db.query(QuotationTemplate).order_by(QuotationTemplate.seq.asc()).all()
+    for record in templates:
+        # Download-gated: no snapshot until the employee downloads this revision.
+        if not (getattr(record, "downloaded_payload", "") or "").strip():
+            continue
+        dt = record.downloaded_date or record.quotation_date
+        if start and (dt is None or dt < start):
+            continue
+        if end and (dt is None or dt > end):
+            continue
+        try:
+            snapped = record.downloaded_payload
+            payload = json.loads(snapped) if snapped and str(snapped).strip().startswith("{") else {}
+        except Exception:
+            payload = {}
+        options = payload.get("options") if isinstance(payload, dict) else None
+        if not isinstance(options, list) or not options:
+            continue
+        documents += 1
+        customer = (str(payload.get("to_name") or record.to_name or "").splitlines() or [""])[0].strip()
+        for index, opt in enumerate(options):
+            if not isinstance(opt, dict):
+                continue
+            totals = calc_form_totals(
+                float(opt.get("unit_cost") or 0),
+                float(opt.get("units") or 0),
+                opt.get("extra_lines") or [],
+                gst_enabled=opt.get("gst_enabled") is not False,
+            )
+            heading = str(opt.get("heading") or f"Option {index + 1}").strip() or f"Option {index + 1}"
+            rows.append({
+                "ref": record.downloaded_ref or record.quotation_number or "",
+                "date": dt.isoformat() if dt else None,
+                "enquiry_number": "",
+                "customer_name": customer,
+                "company_name": "",
+                "state": "",
+                "parking_type": heading,
+                "units": _as_unit_count(opt.get("units")),
+                "order_value_excl_gst": _as_rupee_int(totals["amount_excl"]),
+                "gst": _as_rupee_int(totals["gst"]),
+                "grand_total": _as_rupee_int(totals["grand_total"]),
+                "source": "template",
+                "option_heading": heading,
+                "_seq": record.seq if record.seq is not None else 10**9,
+                "_date": dt.isoformat() if dt else "",
+            })
+    return rows, documents
 
 
 def _quotation_report_payload(db: Session, start: date | None, end: date | None, mode: str, sort: str = "") -> dict:
@@ -1462,18 +1536,23 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
             "company_name": lead.company_name or "",
             "state": lead.city or "",
             "parking_type": (product.name if product else None) or lead.product_raw or "",
-            "units": float(units) if units is not None else None,
+            "units": _as_unit_count(units),
             "order_value_excl_gst": _as_rupee_int(excl),
             "gst": _as_rupee_int(gst),
             "grand_total": _as_rupee_int(grand if grand is not None else (
                 (float(excl or 0) + float(gst or 0)) if excl is not None else 0
             )),
-            "_seq": parse_quote_seq(ref) or 10**9,
+            "source": "lead",
+            "_seq": (lambda seq: seq if seq is not None else 10**9)(parse_quote_seq(ref)),
             "_date": dt.isoformat() if dt else "",
         })
 
     # Series order: Q1, Q2, … then undated/no-REF last.
     rows.sort(key=lambda r: (r["_seq"], r["_date"] or "9999", r["enquiry_number"] or ""))
+    # Standalone template rows (one per option) follow the lead rows in the
+    # default order; a Grand Total sort below reorders everything by amount.
+    template_rows, template_documents = _template_report_rows(db, start, end)
+    rows.extend(template_rows)
     if sort in QUOTATION_SORTS:
         # Stable sort by Grand Total: ties keep the REF-sequence order above.
         rows.sort(key=lambda r: r["grand_total"] or 0, reverse=(sort == "grand_total_desc"))
@@ -1487,6 +1566,8 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
         "gst": sum(r["gst"] for r in rows),
         "grand_total": sum(r["grand_total"] for r in rows),
         "count": len(rows),
+        "template_count": template_documents,
+        "template_options": len(template_rows),
     }
     return {
         "mode": mode,

@@ -194,3 +194,38 @@ class QuoteFormIn(BaseModel):
     extra_lines: list[QuoteLineIn] = []
     table_copies: int = Field(default=1, ge=1, le=10)
     gst_enabled: bool = True
+
+
+class QuoteOptionIn(BaseModel):
+    """One independently editable pricing option on the standalone template."""
+    heading: str = ""
+    product_description: str = ""
+    unit_cost: float = Field(default=0, ge=0)
+    units: float = Field(default=0, ge=0)
+    extra_lines: list[QuoteLineIn] = Field(default_factory=list, max_length=20)
+    gst_enabled: bool = True
+
+
+class QuoteTemplateIn(BaseModel):
+    """Standalone blank quotation template (not tied to a lead).
+
+    On save the server assigns the REF (EEPL{DDMM}Q{seq}R{rev}); any
+    client-sent ``quotation_number`` is ignored.
+    """
+    quotation_number: str = ""
+    quotation_date: Optional[date] = None
+    to_name: str = ""
+    to_address: str = ""
+    subject: str = ""
+    introduction: str = ""
+    payment_terms: str = ""
+    delivery_period: str = ""
+    post_warranty: str = ""
+    # Safety cap only (mirrors the frontend MAX_OPTIONS) — employees may add
+    # as many option tables as needed via Duplicate (Option 4, 5, …).
+    options: list[QuoteOptionIn] = Field(min_length=1, max_length=10)
+
+
+class QuoteTemplateSaveIn(QuoteTemplateIn):
+    """Save payload: ``template_id`` null = new template (allocates the next Q)."""
+    template_id: Optional[UUID] = None

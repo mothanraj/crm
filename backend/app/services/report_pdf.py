@@ -116,6 +116,16 @@ def _inr(n) -> str:
     return "—" if grouped == "—" else f"Rs. {grouped}"
 
 
+def _format_unit_count(value) -> str:
+    """Whole number of units/cars (never ``2.0``)."""
+    if value is None or value == "":
+        return "—"
+    try:
+        return str(int(round(float(value))))
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def _inr_group(n) -> str:
     """Whole rupees with Indian digit grouping, like the webpage money cells.
 
@@ -1355,7 +1365,7 @@ DETAILED_LEAD_COLUMNS = [
     ("email", "Email"),
     ("city", "City"),
     ("contact_number", "Contact"),
-    ("cars", "Cars"),
+    ("cars", "Vehicles"),
     ("product", "Product"),
     ("source", "Source"),
     ("status", "Current Status"),
@@ -1375,8 +1385,8 @@ _DETAILED_LEFT_KEYS = {
 _DETAILED_COLUMN_WEIGHTS = {
     "enquiry_number": 0.07, "enquiry_date": 0.06, "customer_name": 0.07,
     "company_name": 0.07, "email": 0.08, "city": 0.04, "contact_number": 0.05,
-    "cars": 0.03, "product": 0.07, "source": 0.05, "status": 0.05,
-    "progress": 0.07, "category": 0.07, "remarks": 0.09, "employee": 0.06,
+    "cars": 0.06, "product": 0.07, "source": 0.05, "status": 0.05,
+    "progress": 0.07, "category": 0.07, "remarks": 0.06, "employee": 0.06,
     "lead_value": 0.06, "quotation_value": 0.07,
 }
 # Friendly/short names accepted alongside the canonical row-field keys.
@@ -1640,36 +1650,63 @@ def build_monthly_pdf(payload: dict) -> bytes:
     return buffer.getvalue()
 
 
+def _quote_report_date(value) -> str:
+    """Compact date for narrow landscape columns (``16-10-2026``)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return "—"
+    try:
+        if len(raw) >= 10 and raw[4] == "-" and raw[7] == "-":
+            return datetime.strptime(raw[:10], "%Y-%m-%d").strftime("%d-%m-%Y")
+    except ValueError:
+        pass
+    return raw
+
+
+def _quote_money(n) -> str:
+    """Keep ``Rs.`` glued to the amount so the PDF cannot wrap mid-value."""
+    text = _inr(n)
+    return text if text == "—" else text.replace(" ", "&nbsp;", 1)
+
+
 def build_quotation_pdf(payload: dict) -> bytes:
     title = "Quotation Report"
     buffer = BytesIO()
     width, height = landscape(A4)
+    # Narrow side margins — 12 columns need every point of width.
     doc = SimpleDocTemplate(
-        buffer, pagesize=(width, height), leftMargin=28, rightMargin=28,
-        topMargin=122, bottomMargin=42, title=title, author="ESTAR Engineers Pvt Ltd",
+        buffer, pagesize=(width, height), leftMargin=18, rightMargin=18,
+        topMargin=122, bottomMargin=36, title=title, author="ESTAR Engineers Pvt Ltd",
     )
     generated = datetime.now().strftime("%d %b %Y")
     logo = _brand_logo()
     logo_iw, logo_ih = logo.getSize()
     page_header = _page_header_fn(logo, logo_iw, logo_ih, title, generated, width, height, doc)
 
-    cell = ParagraphStyle("cell", fontName="Helvetica", fontSize=8, leading=10, alignment=1)
+    cell = ParagraphStyle(
+        "cell", fontName="Helvetica", fontSize=7, leading=9, alignment=1,
+        splitLongWords=0,
+    )
+    money = ParagraphStyle("money", parent=cell, alignment=2, fontName="Helvetica")
     heading = ParagraphStyle(
         "heading", fontName="Helvetica-Bold", fontSize=13,
         textColor=AMBER, spaceAfter=8, keepWithNext=True, alignment=1,
     )
-    header = ParagraphStyle("header", parent=cell, fontName="Helvetica-Bold", textColor=colors.white, alignment=1)
+    header = ParagraphStyle(
+        "header", parent=cell, fontName="Helvetica-Bold", fontSize=6.5, leading=8,
+        textColor=colors.white, alignment=1,
+    )
     meta = ParagraphStyle(
         "meta", fontName="Helvetica", fontSize=9, leading=12, alignment=1,
         textColor=colors.HexColor("#334155"),
     )
 
-    def cell_text(value, limit: int = 300) -> str:
+    def cell_text(value, limit: int = 80) -> str:
         # WinAnsi-safe text, capped so one long value cannot make a row taller
         # than the page (ReportLab raises LayoutError for that).
         raw = _pdf_text(value)
         if len(raw) > limit:
-            raw = raw[:limit].rstrip() + " … (truncated)"
+            raw = raw[:limit].rstrip() + "…"
         return escape(raw)
 
     story = []
@@ -1680,27 +1717,27 @@ def build_quotation_pdf(payload: dict) -> bytes:
         f"  ·  Rows: {payload.get('totals', {}).get('count', len(payload.get('rows') or []))}"
     )
     story.append(Paragraph(escape(rng), meta))
-    story.append(Spacer(1, 10))
+    story.append(Spacer(1, 8))
 
     headers = [
-        "S.No", "REF", "Date", "Enquiry No", "Customer Name", "Company Name", "State", "Parking Type",
-        "Units/Cars", "Order Value (Excl GST)", "GST", "Grand Total",
+        "S.No", "REF", "Date", "Enquiry No", "Customer", "Company", "State", "Parking Type",
+        "Units", "Order Value", "GST", "Grand Total",
     ]
     rows = [[Paragraph(h, header) for h in headers]]
     for row in payload.get("rows") or []:
         rows.append([
             Paragraph(str(row.get("sno") or ""), cell),
-            Paragraph(cell_text(row.get("ref")), cell),
-            Paragraph(cell_text(row.get("date")), cell),
-            Paragraph(cell_text(row.get("enquiry_number")), cell),
-            Paragraph(cell_text(row.get("customer_name")), cell),
-            Paragraph(cell_text(row.get("company_name") or "—"), cell),
-            Paragraph(cell_text(row.get("state")), cell),
-            Paragraph(cell_text(row.get("parking_type")), cell),
-            Paragraph("—" if row.get("units") is None else str(row.get("units")), cell),
-            Paragraph(_inr(row.get("order_value_excl_gst")), cell),
-            Paragraph(_inr(row.get("gst")), cell),
-            Paragraph(_inr(row.get("grand_total")), cell),
+            Paragraph(cell_text(row.get("ref"), 28), cell),
+            Paragraph(escape(_quote_report_date(row.get("date"))), cell),
+            Paragraph(cell_text(row.get("enquiry_number"), 18), cell),
+            Paragraph(cell_text(row.get("customer_name"), 28), cell),
+            Paragraph(cell_text(row.get("company_name") or "—", 28), cell),
+            Paragraph(cell_text(row.get("state"), 18), cell),
+            Paragraph(cell_text(row.get("parking_type"), 28), cell),
+            Paragraph(_format_unit_count(row.get("units")), cell),
+            Paragraph(_quote_money(row.get("order_value_excl_gst")), money),
+            Paragraph(_quote_money(row.get("gst")), money),
+            Paragraph(_quote_money(row.get("grand_total")), money),
         ])
     if len(rows) == 1:
         rows.append([Paragraph("No quotations found", cell), *[Paragraph("—", cell) for _ in range(11)]])
@@ -1711,17 +1748,25 @@ def build_quotation_pdf(payload: dict) -> bytes:
         Paragraph("", cell),
         Paragraph("TOTAL", header),
         Paragraph("", cell),
-        Paragraph(_inr(totals.get("order_value_excl_gst")), cell),
-        Paragraph(_inr(totals.get("gst")), cell),
-        Paragraph(_inr(totals.get("grand_total")), cell),
+        Paragraph(_quote_money(totals.get("order_value_excl_gst")), money),
+        Paragraph(_quote_money(totals.get("gst")), money),
+        Paragraph(_quote_money(totals.get("grand_total")), money),
     ])
 
-    usable = width - 56
-    # Slightly tighter REF; more room for Grand Total (12 columns incl. Company Name)
-    weights = [0.04, 0.12, 0.06, 0.09, 0.09, 0.10, 0.06, 0.09, 0.05, 0.09, 0.07, 0.14]
+    usable = width - 36
+    # Prefer money + REF + names; keep Units/Date/S.No narrow so amounts stay one line.
+    weights = [0.035, 0.125, 0.065, 0.085, 0.095, 0.095, 0.07, 0.095, 0.04, 0.10, 0.085, 0.11]
     col_w = [usable * w for w in weights]
-    table = Table(rows, colWidths=col_w, repeatRows=1, splitInRow=1, hAlign="CENTER")
-    table.setStyle(_centered_table_style(AMBER))
+    table = Table(rows, colWidths=col_w, repeatRows=1, splitInRow=0, hAlign="CENTER")
+    style = _centered_table_style(AMBER)
+    style.add("FONTSIZE", (0, 1), (-1, -1), 7)
+    style.add("TOPPADDING", (0, 0), (-1, -1), 5)
+    style.add("BOTTOMPADDING", (0, 0), (-1, -1), 5)
+    style.add("LEFTPADDING", (0, 0), (-1, -1), 3)
+    style.add("RIGHTPADDING", (0, 0), (-1, -1), 3)
+    # Money columns right-aligned for a clean numeric column.
+    style.add("ALIGN", (9, 1), (11, -1), "RIGHT")
+    table.setStyle(style)
     story.append(table)
 
     doc.build(story, onFirstPage=page_header, onLaterPages=page_header)

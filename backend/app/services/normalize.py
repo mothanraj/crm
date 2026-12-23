@@ -286,20 +286,29 @@ def normalize_car_count(raw, product_name: str | None = None) -> tuple[int | Non
 
     Odd counts are allowed only for Puzzle, Pit Puzzle, Car Elevator,
     Shuttle, and ASRS. Every other product must be an even number.
+    Others is exempt: any whole number from 1, blank stays blank (its
+    value is a flat amount — quantity does not apply).
     """
     text = str(raw or "").strip()
+    if canonical_product_name(product_name) == "Others":
+        if not text:
+            return None, None
+        parsed = parse_quantity(text)
+        if parsed is None or parsed != int(parsed) or int(parsed) < 1:
+            return None, "Number of vehicles must be a whole number starting at 1"
+        return int(parsed), None
     if not text:
         return 2, None
     parsed = parse_quantity(text)
     if parsed is None or parsed != int(parsed):
-        return None, "Number of cars must be a whole number starting at 2"
+        return None, "Number of vehicles must be a whole number starting at 2"
     cars = int(parsed)
     if cars < 2:
-        return None, "Number of cars starts at 2"
+        return None, "Number of vehicles starts at 2"
     if cars % 2 == 1 and not allows_odd_cars(product_name):
         return None, (
-            "Number of cars must be even for Two Post Stack Parking, Four Post Stack Parking, "
-            "Pit Stack Parking, and Tower Parking. Odd numbers are only for Puzzle Parking, "
+            "Number of vehicles must be even for Two Post Stack Parking, Four Post Stack Parking, "
+            "Pit Stack Parking, Tower Parking, and Bike Parking. Odd numbers are only for Puzzle Parking, "
             "Pit Puzzle Parking, Car Elevator, Shuttle Parking, and ASRS Parking"
         )
     return cars, None

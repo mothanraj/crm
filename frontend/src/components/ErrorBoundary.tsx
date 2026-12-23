@@ -10,9 +10,14 @@ export class ErrorBoundary extends React.Component<React.PropsWithChildren, Stat
     return { error };
   }
 
-  componentDidCatch() {
-    // Don't log error objects: their messages can contain lead/customer data.
-    console.error('UI render error');
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    if (import.meta.env.DEV) {
+      // Dev only: surface the real error + component stack for debugging.
+      console.error('UI render error', error, info?.componentStack);
+    } else {
+      // Don't log error objects in production: messages can contain lead/customer data.
+      console.error('UI render error');
+    }
   }
 
   render() {

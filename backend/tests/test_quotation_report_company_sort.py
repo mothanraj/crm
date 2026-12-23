@@ -45,7 +45,8 @@ def _db():
             units=1, quotation_date=date(2026, 1, 1),
         ))
     db = Mock()
-    calls = iter([_qobj(lead_rows), _qobj(quotes)])
+    # Third query: standalone quotation templates (none in these fixtures).
+    calls = iter([_qobj(lead_rows), _qobj(quotes), _qobj([])])
     db.query.side_effect = lambda *a, **k: next(calls)
     return db
 
@@ -92,3 +93,20 @@ def test_invalid_sort_falls_back_to_default():
 def test_quotation_pdf_builds_with_company_column():
     pdf = build_quotation_pdf(_payload("grand_total_asc"))
     assert pdf.startswith(b"%PDF")
+
+
+def test_quotation_report_units_are_integers():
+    rows = _payload()["rows"]
+    assert all(isinstance(r["units"], int) for r in rows)
+
+
+def test_quotation_pdf_units_are_not_floats():
+    import fitz
+
+    payload = _payload()
+    for row in payload["rows"]:
+        row["units"] = float(row["units"])  # simulate float from older payloads
+    text = fitz.open(stream=build_quotation_pdf(payload), filetype="pdf")[0].get_text()
+    assert "1.0" not in text
+    assert "2.0" not in text
+

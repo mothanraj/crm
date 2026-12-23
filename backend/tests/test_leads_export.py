@@ -44,6 +44,27 @@ def test_pdf_renders_a_landscape_grid():
     assert pdf[:4] == b"%PDF"
 
 
+def test_detailed_report_pdf_header_says_vehicles():
+    fitz = pytest.importorskip("fitz")
+    from app.services.report_pdf import build_detailed_leads_pdf
+
+    payload = {
+        "title": "Detailed Lead Report", "count": 1,
+        "rows": [{
+            "enquiry_number": "ENQ-1", "enquiry_date": "2026-12-01",
+            "customer_name": "Test", "company_name": "Co", "city": "Chennai",
+            "contact_number": "9876543210", "email": "a@b.com", "cars": "10",
+            "product": "Bike Parking", "source": "Google Ads", "status": "New",
+            "progress": "Followup", "category": "A", "remarks": "ok",
+            "employee": "arun", "lead_value": 250000, "quotation_value": 118000,
+        }],
+    }
+    doc = fitz.open(stream=build_detailed_leads_pdf(payload), filetype="pdf")
+    text = doc[0].get_text()
+    assert "Vehicles" in text
+    assert "Cars" not in text
+
+
 @pytest.fixture(params=["ADMIN", "EMPLOYEE"])
 def client(request):
     """Both roles can use the same Leads page download buttons."""

@@ -6,6 +6,7 @@ import {
 } from 'recharts';
 import { api } from '../services/api';
 import { Card, EmptyState, Modal, PageHeader, TableScroll, PROGRESS_HEX, PROGRESS_TILE_BG, PROGRESS_TILE_TEXT, CATEGORY_TILE_BG, CATEGORY_TILE_TEXT, categoryTileBg, categoryTileText, chartPercent, contrastText, fmtDMY, moneyCell, moneyHeader, shortTick, SlaBadge, Spinner, StatusBadge } from '../components/ui';
+import { QuoteField, arrowStep, filenameFromDisposition, firstToLine, inrIndian, quotationPdfFilename } from '../components/quoteDoc';
 
 /** Shared bar label: percentage of the chart's total, drawn above the bar. */
 function pctLabel(dataKey: string, total: number, fontSize = 11) {
@@ -385,7 +386,7 @@ function previewLeadValue(pricePerCar: any, cars: any) {
   return { price_per_car: p, base_value: base, gst_amount: gst, lead_value: Math.round(base + gst) };
 }
 
-const ODD_CAR_PRODUCTS = ['puzzle parking', 'pit puzzle parking', 'car elevator', 'car elevation', 'shuttle parking', 'asrs parking'];
+const ODD_CAR_PRODUCTS = ['puzzle parking', 'pit puzzle parking', 'car elevator', 'car elevation', 'shuttle parking', 'asrs parking', 'others'];
 
 function allowsOddCars(productName: string) {
   return ODD_CAR_PRODUCTS.includes(String(productName || '').trim().toLowerCase());
@@ -395,9 +396,14 @@ function carCountError(raw: string, productName: string) {
   const text = String(raw || '').trim();
   if (!text) return '';
   const cars = Number(text);
-  if (!Number.isInteger(cars)) return 'Number of cars must be a whole number starting at 2';
-  if (cars < 2) return 'Number of cars starts at 2';
-  if (cars % 2 === 1 && !allowsOddCars(productName)) return 'Number of cars must be even for Two Post, Four Post, Pit Stack, and Tower. Odd numbers are only for Puzzle, Pit Puzzle, Car Elevator, Shuttle, and ASRS';
+  if (String(productName || '').trim().toLowerCase() === 'others') {
+    if (!Number.isInteger(cars) || cars < 1) return 'Number of vehicles must be a whole number starting at 1';
+    return '';
+  }
+  if (!Number.isInteger(cars)) return 'Number of vehicles must be a whole number starting at 2';
+  if (cars < 2) return 'Number of vehicles starts at 2';
+  if (cars % 2 === 1 && String(productName || '').trim().toLowerCase() === 'bike parking') return 'Bike Parking accepts even number of vehicles only (2 bikes = 1 unit) — odd numbers are not allowed';
+  if (cars % 2 === 1 && !allowsOddCars(productName)) return 'Number of vehicles must be even for Two Post, Four Post, Pit Stack, Tower, and Bike Parking. Odd numbers are only for Puzzle, Pit Puzzle, Car Elevator, Shuttle, and ASRS';
   return '';
 }
 
@@ -754,7 +760,7 @@ export function Dashboard() {
       </div>
       <Card title="Lead Value by Product">
         {leadValueByProduct.every((r: any) => !r.lead_value) ? (
-          <EmptyState title="No lead values yet" hint="Set product and number of cars on leads to populate this chart." />
+          <EmptyState title="No lead values yet" hint="Set product and number of vehicles on leads to populate this chart." />
         ) : (
           <div className="h-[280px] sm:h-80">
             <ResponsiveContainer width="100%" height="100%">
@@ -814,7 +820,7 @@ function TodoRow({ lead: l, state, leaving, statusLabel, now }: {
         <div className="text-sm text-graphite-600 mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5">
           <span>📞 {l.contact_number ? <a className="text-brand-700 hover:underline" href={`tel:${String(l.contact_number).replace(/\s/g, '')}`}>{l.contact_number}</a> : '—'}</span>
           <span className="min-w-0 break-all [overflow-wrap:anywhere]">✉️ {l.email ? <a className="text-brand-700 hover:underline" href={`mailto:${l.email}`}>{l.email}</a> : <span className="text-graphite-400">No email</span>}</span>
-          <span>🚗 {(l.quantity_raw || l.cars) ? `${l.quantity_raw || l.cars} cars` : '—'}</span>
+          <span>🚗 {(l.quantity_raw || l.cars) ? `${l.quantity_raw || l.cars} ${Number(l.quantity_raw || l.cars) === 1 ? 'vehicle' : 'vehicles'}` : '—'}</span>
           {l.company_name && <span>🏢 {l.company_name}</span>}
           {l.city && <span>📍 {l.city}</span>}
           {l.sla_deadline && !done && <span>⏱ Contact by {fmtDT(l.sla_deadline)}</span>}
@@ -1044,7 +1050,7 @@ export function EmployeeDashboard() {
             <TableScroll minWidthClass="min-w-[560px]">
               <table className="w-full text-sm">
                 <thead className="bg-graphite-50"><tr>
-                  <th className="th">Enquiry</th><th className="th">Customer</th><th className="th">Contact / Email</th><th className="th text-center">Cars</th><th className="th">Due</th>
+                  <th className="th">Enquiry</th><th className="th">Customer</th><th className="th">Contact / Email</th><th className="th text-center">Vehicles</th><th className="th">Due</th>
                 </tr></thead>
                 <tbody>
                   {overduePending.map((l: any) => (
@@ -1069,7 +1075,7 @@ export function EmployeeDashboard() {
             <TableScroll minWidthClass="min-w-[640px]">
               <table className="w-full text-sm">
                 <thead className="bg-graphite-50"><tr>
-                  <th className="th">Enquiry</th><th className="th">Customer</th><th className="th">Contact / Email</th><th className="th text-center">Cars</th><th className="th">Status</th><th className="th">Overdue</th>
+                  <th className="th">Enquiry</th><th className="th">Customer</th><th className="th">Contact / Email</th><th className="th text-center">Vehicles</th><th className="th">Status</th><th className="th">Overdue</th>
                 </tr></thead>
                 <tbody>
                   {recent.map((l: any) => (
@@ -1522,101 +1528,6 @@ export function ReportHistory() {
 }
 
 /* ================= QUOTATION FORM (employee) — Word-like letter ================= */
-function inrIndian(n: number) {
-  const v = Math.round(Math.abs(n || 0));
-  const s = String(v);
-  if (s.length <= 3) return (n < 0 ? '-' : '') + s;
-  const last3 = s.slice(-3);
-  let rest = s.slice(0, -3);
-  const parts: string[] = [];
-  while (rest.length) {
-    parts.unshift(rest.slice(-2));
-    rest = rest.slice(0, -2);
-  }
-  return `${n < 0 ? '-' : ''}${parts.join(',')},${last3}`;
-}
-
-function arrowStep(value: string, key: string, step = 1, min = 0) {
-  if (key !== 'ArrowUp' && key !== 'ArrowDown') return null;
-  const raw = String(value ?? '').replace(/,/g, '').trim();
-  if (!raw) return String(min);
-  const current = Number(raw);
-  const base = Number.isFinite(current) ? current : min;
-  const next = Math.max(min, base + (key === 'ArrowUp' ? step : -step));
-  const rounded = Math.round(next * 100) / 100;
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
-}
-
-function quoteDocField({
-  multiline,
-  className,
-  readOnly,
-  onKeyDown,
-  onChange,
-  ...rest
-}: {
-  multiline?: boolean;
-  className?: string;
-  readOnly?: boolean;
-  onKeyDown?: (e: any) => void;
-  onChange?: (e: any) => void;
-  [key: string]: any;
-}) {
-  const box = useRef<HTMLTextAreaElement>(null);
-  const value = rest.value;
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = '0px';
-    el.style.height = `${el.scrollHeight}px`;
-  }, [value, multiline]);
-  const base = readOnly
-    ? 'bg-transparent border-0 border-b border-transparent px-0.5 py-0.5 w-full min-w-0 text-[15px] leading-snug cursor-default'
-    : 'bg-transparent border-0 border-b border-dashed border-sky-400/80 outline-none focus:border-brand-600 focus:bg-amber-50/40 px-0.5 py-0.5 w-full min-w-0 text-[15px] leading-snug';
-  const handleKeyDown = (e: any) => {
-    onKeyDown?.(e);
-    if (e.defaultPrevented || multiline || readOnly) return;
-    const numeric = rest.inputMode === 'numeric' || rest.type === 'number';
-    if (!numeric) return;
-    const step = Number(rest.step) > 0 ? Number(rest.step) : 1;
-    const min = rest.min === undefined || rest.min === '' ? 0 : Number(rest.min);
-    const next = arrowStep(String(rest.value ?? ''), e.key, step, Number.isFinite(min) ? min : 0);
-    if (next == null) return;
-    e.preventDefault();
-    onChange?.({ target: { value: next } });
-  };
-  if (multiline) {
-    return (
-      <textarea
-        {...rest}
-        ref={box}
-        readOnly={readOnly}
-        rows={2}
-        onChange={onChange}
-        onKeyDown={handleKeyDown}
-        className={`${base} whitespace-pre-wrap resize-none overflow-hidden ${className || ''}`}
-      />
-    );
-  }
-  return <input {...rest} readOnly={readOnly} onChange={onChange} onKeyDown={handleKeyDown} className={`${base} ${className || ''}`} />;
-}
-
-function QuoteField(props: any) {
-  return quoteDocField(props);
-}
-
-function quotationPdfFilename(number: string, customerName?: string, companyName?: string) {
-  const num = (number || 'quotation').trim();
-  const raw = (customerName || '').trim() || (companyName || '').trim();
-  const name = raw
-    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[. ]+$/, '')
-    .slice(0, 80)
-    .replace(/[. ]+$/, '');
-  return name ? `${num} - ${name}.pdf` : `${num}.pdf`;
-}
 
 function QuotationFormModal({
   lead,
@@ -1729,7 +1640,7 @@ function QuotationFormModal({
           });
         }
       })
-      .catch((e: any) => { if (!cancelled) setErr(e?.response?.data?.detail || 'Could not load quotation form'); })
+      .catch((e: any) => { if (!cancelled) setErr(apiError(e, 'Could not load quotation form')); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [lead.id, startInEdit]);
@@ -1837,17 +1748,23 @@ function QuotationFormModal({
       );
       return true;
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Save failed');
+      setErr(apiError(e, 'Save failed'));
       return false;
     } finally { setBusy(false); }
   };
 
-  const downloadPdfOnly = async (numberHint?: string) => {
+  const downloadPdfOnly = async (numberHint?: string, nameHint?: string) => {
     const res = await api.get(`/leads/${lead.id}/quotation-form/pdf`, { responseType: 'blob' });
     const url = URL.createObjectURL(res.data);
     const a = document.createElement('a');
     a.href = url;
-    a.download = quotationPdfFilename(numberHint || form.quotation_number || 'quotation', lead.customer_name, lead.company_name);
+    // Prefer the server name (REF - printed To); fall back to the form's To line.
+    const toLine = firstToLine(nameHint ?? form.to_name);
+    a.download = filenameFromDisposition(res) || quotationPdfFilename(
+      numberHint || form.quotation_number || 'quotation',
+      toLine || lead.customer_name,
+      lead.company_name,
+    );
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1861,19 +1778,19 @@ function QuotationFormModal({
       if (editing && dirty) {
         const { data } = await api.put(`/leads/${lead.id}/quotation-form`, payload());
         applySaved(data);
-        await downloadPdfOnly(data.quotation_number);
+        await downloadPdfOnly(data.quotation_number, data.to_name);
         setOk(`Saved ${data.quotation_number} (${data.revision}) and downloaded PDF. Edit again and save for the next revision.`);
       } else if (!form.quotation_number && !savedOnce) {
         const { data } = await api.put(`/leads/${lead.id}/quotation-form`, payload());
         applySaved(data);
-        await downloadPdfOnly(data.quotation_number);
+        await downloadPdfOnly(data.quotation_number, data.to_name);
         setOk(`Saved ${data.quotation_number} (${data.revision}) and downloaded PDF.`);
       } else {
         await downloadPdfOnly();
         setOk(`Downloaded ${form.quotation_number} (${form.revision}). Click Edit to revise for the next follow-up.`);
       }
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'PDF download failed — save the form first');
+      setErr(apiError(e, 'PDF download failed — save the form first'));
     } finally { setBusy(false); }
   };
 
@@ -1893,7 +1810,7 @@ function QuotationFormModal({
       const { data } = await api.get(`/leads/${lead.id}/quotation-form`);
       const nextUnits = Number(data.lead_units);
       if (!(nextUnits > 0)) {
-        setErr('This lead has no number of cars to copy.');
+        setErr('This lead has no number of vehicles to copy.');
         return;
       }
       setForm((cur) => ({
@@ -1908,7 +1825,7 @@ function QuotationFormModal({
       setDirty(true);
       setOk('Current lead details loaded — review and Save to create the next revision.');
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not load the latest lead details');
+      setErr(apiError(e, 'Could not load the latest lead details'));
     } finally {
       setBusy(false);
     }
@@ -1937,7 +1854,7 @@ function QuotationFormModal({
                 <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-amber-400 hover:bg-amber-300 text-[#1e3a5f] font-semibold rounded whitespace-nowrap" disabled={busy} onClick={startEdit}>Edit</button>
               ) : null}
               {editing ? (
-                <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy || !leadDefaults} title="Copy product, cars, rate, customer name, address and city from the lead" onClick={() => void useCurrentLeadDetails()}>Use lead details</button>
+                <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy || !leadDefaults} title="Copy product, vehicles, rate, customer name, address and city from the lead" onClick={() => void useCurrentLeadDetails()}>Use lead details</button>
               ) : null}
               <button type="button" className="min-h-[44px] flex-1 sm:flex-none px-3 text-sm bg-white/15 hover:bg-white/25 text-white rounded whitespace-nowrap" disabled={busy} onClick={() => void downloadPdf()}>{busy ? 'Working…' : (editing && dirty ? 'Save & PDF' : 'Download PDF')}</button>
               {editing ? (
@@ -1948,7 +1865,7 @@ function QuotationFormModal({
           </div>
           <div className="px-3 py-2 bg-[#1e4a7a] text-[11px] text-white/90 font-sans shrink-0 break-words">
             {editing
-              ? 'Edit mode — use "Use lead details" to copy the latest product, cars, rate, name, address and city. First Save and PDF stays R0; edit and save again for R1.'
+              ? 'Edit mode — use "Use lead details" to copy the latest product, vehicles, rate, name, address and city. First Save and PDF stays R0; edit and save again for R1.'
               : 'Preview — Download PDF keeps this revision. Click Edit, change, and Save to move R0 to R1.'}
           </div>
         </>
@@ -2510,7 +2427,7 @@ export function Leads() {
   const buildLeadGrid = (leads: any[]) => {
     const employee = role === 'EMPLOYEE';
     const headers = [
-      'Enquiry Number', 'Customer details', 'Contact / Email', 'Cars', 'Product',
+      'Enquiry Number', 'Customer details', 'Contact / Email', 'Vehicles', 'Product',
       'Category', 'Progress', 'Remarks',
       ...(employee ? ['Reminder Date'] : []),
       'Source', 'Current status', 'Lead status',
@@ -2633,7 +2550,7 @@ export function Leads() {
       });
       setItems((current) => current.map((item) => item.id === lead.id ? { ...item, ...data } : item));
     } catch (e: any) {
-      setValidationMessage(e?.response?.data?.detail || 'Could not save product and cars');
+      setValidationMessage(e?.response?.data?.detail || 'Could not save product and vehicles');
     } finally { setSavingIds((s) => { const n = new Set(s); n.delete(lead.id); return n; }); }
   };
   const saveLead = async (lead: any, done = false, conversionConfirmed = false) => {
@@ -2863,7 +2780,7 @@ export function Leads() {
                       <dd className="text-graphite-900 mt-0.5 break-words">{prodName(l, nameOf)}</dd>
                     </div>}
                     <div className="min-w-0">
-                      <dt className="text-graphite-500 uppercase tracking-wide font-semibold">Cars</dt>
+                      <dt className="text-graphite-500 uppercase tracking-wide font-semibold">Vehicles</dt>
                       <dd className="text-graphite-900 mt-0.5">{l.quantity_raw || '—'}</dd>
                     </div>
                     <div className="min-w-0">
@@ -2975,7 +2892,7 @@ export function Leads() {
                     </div>
                     <div className="mt-3 grid grid-cols-2 gap-2">
                       <div className="min-w-0">
-                        <div className="text-graphite-500 uppercase tracking-wide font-semibold text-[11px]">Cars</div>
+                        <div className="text-graphite-500 uppercase tracking-wide font-semibold text-[11px]">Vehicles</div>
                         {canEditProductCars(l) && !frozen ? (
                           <input
                             className="input text-base mt-1 min-h-[44px] text-center w-full"
@@ -3152,7 +3069,7 @@ export function Leads() {
                 <th className="th whitespace-nowrap align-top w-[144px] sm:w-[160px] !px-2 sm:!px-4 !text-[10px] sm:!text-xs sticky left-0 z-20 bg-graphite-50">Enquiry Number</th>
                 <th className="th whitespace-nowrap align-top w-[200px] sm:w-[240px] !px-2 sm:!px-4 !text-[10px] sm:!text-xs sticky left-[144px] sm:left-[160px] z-20 bg-graphite-50 shadow-[4px_0_8px_-4px_rgba(0,0,0,0.15)]">Customer details</th>
                 <th className="th whitespace-nowrap align-top w-[260px] sm:w-[280px]">Contact / Email</th>
-                <th className="th whitespace-nowrap align-top w-[110px] text-center">Cars</th>
+                <th className="th whitespace-nowrap align-top w-[110px] text-center">Vehicles</th>
                 <th className="th whitespace-nowrap align-top w-[200px]">Product</th>
                 <th className="th whitespace-nowrap align-top w-[210px]">Category</th>
                 <th className="th whitespace-nowrap align-top w-[210px]">Progress</th>
@@ -3227,16 +3144,16 @@ export function Leads() {
                         <input
                           className="input text-base text-center w-full max-w-[5.5rem]"
                           type="number"
-                          min="2"
+                          min={String(prodName(l, nameOf) || '').trim().toLowerCase() === 'others' ? 1 : 2}
                           step={allowsOddCars(prodName(l, nameOf)) ? 1 : 2}
                           disabled={savingIds.has(l.id)}
                           value={l.quantity_raw || ''}
                           placeholder="2"
-                          title="Starts at 2. Odd or even for Puzzle, Pit Puzzle, Car Elevator, Shuttle, and ASRS. Even only for Two Post, Four Post, Pit Stack, and Tower."
+                          title="Starts at 2 (Others: any number from 1, ₹5,00,000 per vehicle). Odd or even for Puzzle, Pit Puzzle, Car Elevator, Shuttle, and ASRS. Even only for Two Post, Four Post, Pit Stack, Tower, and Bike Parking (2 bikes = 1 unit @ ₹50,000)."
                           onChange={(e) => setItems((current) => current.map((item) => item.id === l.id ? { ...item, quantity_raw: e.target.value } : item))}
                           onKeyDown={(e) => {
                             const step = allowsOddCars(prodName(l, nameOf)) ? 1 : 2;
-                            const next = arrowStep(e.currentTarget.value, e.key, step, 2);
+                            const next = arrowStep(e.currentTarget.value, e.key, step, String(prodName(l, nameOf) || '').trim().toLowerCase() === 'others' ? 1 : 2);
                             if (next == null) return;
                             e.preventDefault();
                             setItems((current) => current.map((item) => item.id === l.id ? { ...item, quantity_raw: next } : item));
@@ -3438,7 +3355,11 @@ export function Leads() {
                                       const url = URL.createObjectURL(res.data);
                                       const a = document.createElement('a');
                                       a.href = url;
-                                      a.download = quotationPdfFilename(l.quotation_form.quotation_number, l.customer_name, l.company_name);
+                                      a.download = filenameFromDisposition(res) || quotationPdfFilename(
+                                        l.quotation_form.quotation_number,
+                                        firstToLine(l.quotation_form?.to_name) || l.customer_name,
+                                        l.company_name,
+                                      );
                                       document.body.appendChild(a);
                                       a.click();
                                       a.remove();
@@ -3730,7 +3651,7 @@ export function EmployeeLeads() {
               <table className="w-full">
                 <thead className="bg-graphite-50"><tr>
                   <th className="th sticky left-0 z-10 bg-graphite-50">Enquiry</th><th className="th">Customer details</th>
-                  <th className="th min-w-[260px] w-[280px]">Contact / Email</th><th className="th text-center">Cars</th><th className="th text-right">{moneyHeader('Lead Value')}</th><th className="th">Source</th>
+                  <th className="th min-w-[260px] w-[280px]">Contact / Email</th><th className="th text-center">Vehicles</th><th className="th text-right">{moneyHeader('Lead Value')}</th><th className="th">Source</th>
                   <th className="th">Product</th><th className="th">Status</th><th className="th">Overdue</th>
                   <th className="th">Due date</th>
                   <th className="th">First contact</th><th className="th">Enquiry date</th>
@@ -3873,7 +3794,7 @@ export function LeadDetail({ id }: { id: string }) {
       await api.post(`/leads/${id}/activities`, { activity_type: 'Note', notes: note });
       setNote(''); await reload();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not add note');
+      setErr(apiError(e, 'Could not add note'));
     } finally { setBusy(false); }
   };
   const saveProgress = async () => {
@@ -3894,7 +3815,7 @@ export function LeadDetail({ id }: { id: string }) {
       setOkMsg('Work progress saved');
       reload();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not save work progress');
+      setErr(apiError(e, 'Could not save work progress'));
     } finally { setBusy(false); }
   };
   /** Reopen a frozen (Done) lead from the detail page: same path as the list Reopen button. */
@@ -3913,7 +3834,7 @@ export function LeadDetail({ id }: { id: string }) {
       setOkMsg('Lead reopened — back to normal.');
       await reload();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not reopen lead');
+      setErr(apiError(e, 'Could not reopen lead'));
     } finally { setBusy(false); }
   };
   /** Tick the live reminder done / not done on the detail page: strikes it, keeps the date. */
@@ -3924,7 +3845,7 @@ export function LeadDetail({ id }: { id: string }) {
       await api.put(`/leads/${id}`, { reminder_done: !l.reminder_done });
       await reload();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not update reminder');
+      setErr(apiError(e, 'Could not update reminder'));
     } finally { setBusy(false); }
   };
   /** Tick a single timeline entry's reminder done / not done. */
@@ -3935,7 +3856,7 @@ export function LeadDetail({ id }: { id: string }) {
       await api.post(`/leads/${id}/activities/${entry.id}/reminder-done`, { done: !entry.reminder_done });
       await reload();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not update reminder');
+      setErr(apiError(e, 'Could not update reminder'));
     } finally { setBusy(false); }
   };
   const doAssign = async () => {    if (!assignEmp) return;
@@ -3949,7 +3870,7 @@ export function LeadDetail({ id }: { id: string }) {
       setAssignEmp('');
       reload();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Assign failed');
+      setErr(apiError(e, 'Assign failed'));
     } finally { setBusy(false); }
   };
   const requestReassign = async () => {
@@ -3961,7 +3882,7 @@ export function LeadDetail({ id }: { id: string }) {
       setOkMsg('Reassignment request sent to admin');
       reload();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not send reassignment request');
+      setErr(apiError(e, 'Could not send reassignment request'));
     } finally { setBusy(false); }
   };
   const savePricing = async () => {
@@ -3981,11 +3902,16 @@ export function LeadDetail({ id }: { id: string }) {
       setL(data);
       setOkMsg('Product & lead value updated');
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not save product / cars');
+      setErr(apiError(e, 'Could not save product / vehicles'));
     } finally { setPricingBusy(false); }
   };
   const saveDetails = async () => {
     if (role !== 'ADMIN' || detailsBusy) return;
+    const detailsProblem = carCountError(
+      details.quantity_raw,
+      masters?.products?.find((p: any) => p.id === details.product_id)?.name || '',
+    );
+    if (detailsProblem) { setErr(detailsProblem); return; }
     setDetailsBusy(true); setErr(''); setOkMsg('');
     try {
       const { data } = await api.put(`/leads/${id}`, {
@@ -4002,7 +3928,7 @@ export function LeadDetail({ id }: { id: string }) {
       setL(data);
       setOkMsg('Lead details saved');
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || 'Could not save lead details');
+      setErr(apiError(e, 'Could not save lead details'));
     } finally { setDetailsBusy(false); }
   };
   return (
@@ -4022,7 +3948,7 @@ export function LeadDetail({ id }: { id: string }) {
             <div className="flex flex-wrap gap-x-5 gap-y-1 mt-2 text-sm">
               <span>📞 {l.contact_number ? (frozen ? <span className="font-semibold">{l.contact_number}</span> : <a className="text-brand-700 font-semibold hover:underline" href={`tel:${String(l.contact_number).replace(/\s/g, '')}`}>{l.contact_number}</a>) : '—'}{l.alternate_contact ? <span className="text-graphite-400"> (alt: {l.alternate_contact})</span> : null}</span>
               <span className="min-w-0 break-all [overflow-wrap:anywhere]">✉️ {l.email ? ((leadLocked || frozen) ? <span className="font-semibold">{l.email}</span> : <a className="text-brand-700 font-semibold hover:underline" href={`mailto:${l.email}`}>{l.email}</a>) : <span className="text-graphite-400">No email</span>}</span>
-              <span>🚗 {l.quantity_raw ? `${l.quantity_raw} cars` : '—'}</span>
+              <span>🚗 {l.quantity_raw ? `${l.quantity_raw} ${Number(l.quantity_raw) === 1 ? 'vehicle' : 'vehicles'}` : '—'}</span>
               <span className="font-semibold text-graphite-900">💰 Lead Value {inr(l.lead_value)}</span>
             </div>
             <div className="flex flex-wrap gap-x-5 gap-y-1 mt-2 text-sm text-graphite-500">
@@ -4079,7 +4005,7 @@ export function LeadDetail({ id }: { id: string }) {
               <input className="input mt-1" value={details.city} onChange={(e) => setDetails((cur) => ({ ...cur, city: e.target.value }))} />
             </div>
             <div>
-              <label className="text-xs font-medium text-graphite-600">No. of Cars</label>
+              <label className="text-xs font-medium text-graphite-600">No. of Vehicles</label>
               <input className="input mt-1" type="number" min="1" step="1" value={details.quantity_raw} onChange={(e) => setDetails((cur) => ({ ...cur, quantity_raw: e.target.value }))} onKeyDown={(e) => { const next = arrowStep(e.currentTarget.value, e.key, 1, 1); if (next == null) return; e.preventDefault(); setDetails((cur) => ({ ...cur, quantity_raw: next })); }} />
             </div>
             <div>
@@ -4101,7 +4027,7 @@ export function LeadDetail({ id }: { id: string }) {
               <input className="input mt-1" type="email" value={details.email} onChange={(e) => setDetails((cur) => ({ ...cur, email: e.target.value }))} />
             </div>
           </div>
-          <p className="text-xs text-graphite-500 mt-3">Saving product and number of cars also recalculates Lead Value.</p>
+          <p className="text-xs text-graphite-500 mt-3">Saving product and number of vehicles also recalculates Lead Value.</p>
           <button type="button" className="btn-primary mt-3" disabled={detailsBusy} onClick={saveDetails}>
             {detailsBusy ? 'Saving…' : 'Save lead details'}
           </button>
@@ -4122,9 +4048,12 @@ export function LeadDetail({ id }: { id: string }) {
             </select>
           </div>
           <div>
-            <label className="text-xs font-medium text-graphite-600">Number of Cars</label>
-            <input className="input mt-1" type="number" min="2" step={allowsOddCars(selectedProduct?.name || '') ? 1 : 2} disabled={!canEditPricing} value={cars} onChange={(e) => setCars(e.target.value)} onKeyDown={(e) => { const next = arrowStep(e.currentTarget.value, e.key, allowsOddCars(selectedProduct?.name || '') ? 1 : 2, 2); if (next == null) return; e.preventDefault(); setCars(next); }} placeholder="2" />
-            <p className="text-[11px] text-graphite-500 mt-1">Starts at 2. Blank saves as 2. Odd or even: Puzzle Parking, Pit Puzzle Parking, Car Elevator, Shuttle Parking, ASRS Parking. Even only: Two Post, Four Post, Pit Stack, Tower.</p>
+            <label className="text-xs font-medium text-graphite-600">Number of Vehicles</label>
+            <input className="input mt-1" type="number" min={String(selectedProduct?.name || '').trim().toLowerCase() === 'others' ? 1 : 2} step={allowsOddCars(selectedProduct?.name || '') ? 1 : 2} disabled={!canEditPricing} value={cars} onChange={(e) => setCars(e.target.value)} onKeyDown={(e) => { const next = arrowStep(e.currentTarget.value, e.key, allowsOddCars(selectedProduct?.name || '') ? 1 : 2, String(selectedProduct?.name || '').trim().toLowerCase() === 'others' ? 1 : 2); if (next == null) return; e.preventDefault(); setCars(next); }} placeholder="2" />
+            <p className="text-[11px] text-graphite-500 mt-1">Starts at 2. Blank saves as 2. Odd or even: Puzzle Parking, Pit Puzzle Parking, Car Elevator, Shuttle Parking, ASRS Parking. Even only: Two Post, Four Post, Pit Stack, Tower, Bike Parking (2 bikes = 1 unit @ ₹50,000). Others: any number from 1 — ₹5,00,000 per vehicle.</p>
+            {carCountError(cars, selectedProduct?.name || '') && (
+              <p className="text-[11px] text-red-600 mt-1">{carCountError(cars, selectedProduct?.name || '')}</p>
+            )}
           </div>
           <div>
             <label className="text-xs font-medium text-graphite-600">Price / Car</label>
@@ -4143,10 +4072,10 @@ export function LeadDetail({ id }: { id: string }) {
             <input className="input mt-1 bg-graphite-50 font-semibold" readOnly value={inr(preview.lead_value ?? l.lead_value)} />
           </div>
         </div>
-        <p className="text-xs text-graphite-500 mt-3">Lead Value = Cars × Price/Car (excl. GST). For Two Post, Four Post and Pit Stack Parking, Lead Value is half of that. GST 18% is shown separately. Calculated by the server — not editable.</p>
+        <p className="text-xs text-graphite-500 mt-3">Lead Value = Vehicles × Price/Vehicle (excl. GST). For Two Post, Four Post and Pit Stack Parking, Lead Value is half of that. GST 18% is shown separately. Calculated by the server — not editable.</p>
         {canEditPricing && (
           <button type="button" className="btn-primary mt-3" disabled={pricingBusy} onClick={savePricing}>
-            {pricingBusy ? 'Saving…' : 'Save product & cars'}
+            {pricingBusy ? 'Saving…' : 'Save product & vehicles'}
           </button>
         )}
       </Card>
@@ -4540,7 +4469,7 @@ export function ImportPage() {
           <thead className="bg-graphite-50">
             <tr>
               <th className="th">Row</th><th className="th">Enq</th><th className="th">Name</th>
-              <th className="th">Company</th><th className="th">Phone</th><th className="th">Email</th><th className="th">City</th><th className="th">Cars</th>
+              <th className="th">Company</th><th className="th">Phone</th><th className="th">Email</th><th className="th">City</th><th className="th">Vehicles</th>
               <th className="th">Source</th><th className="th">Product</th><th className="th">Reason</th>
               {mode === 'review' && <th className="th text-right">Actions</th>}
             </tr>
@@ -4578,7 +4507,7 @@ export function ImportPage() {
     <div className="space-y-5 max-w-6xl">
       <PageHeader
         title="Import from Excel"
-        subtitle="Columns: Enq no (ignored — auto-assigned), Received date, Name, Company (optional), Contact no, Email, City, No. of cars, Lead source, Product/type. Admin can view duplicates/invalid and Add to leads or Delete."
+        subtitle="Columns: Enq no (ignored — auto-assigned), Received date, Name, Company (optional), Contact no, Email, City, No. of vehicles, Lead source, Product/type. Admin can view duplicates/invalid and Add to leads or Delete."
       />
       {error && <div className="bg-[#E03131]/10 border border-[#E03131]/40 text-[#B32727] text-sm rounded-xl px-4 py-3">❌ {error}</div>}
       {okMsg && <div className="bg-[#2F9E44]/10 border border-[#2F9E44]/40 text-[#237A35] text-sm rounded-xl px-4 py-3">✓ {okMsg}</div>}
@@ -4620,7 +4549,7 @@ export function ImportPage() {
             <TableScroll minWidthClass="min-w-[900px]" className="mb-4">
               <table className="w-full"><thead className="bg-graphite-50"><tr>
                 <th className="th">Row</th><th className="th">Enq</th><th className="th">Date</th><th className="th">Name</th>
-                <th className="th">Company</th><th className="th">Phone</th><th className="th">Email</th><th className="th">City</th><th className="th">Cars</th>
+                <th className="th">Company</th><th className="th">Phone</th><th className="th">Email</th><th className="th">City</th><th className="th">Vehicles</th>
                 <th className="th">Source</th><th className="th">Product</th>
               </tr></thead>
                 <tbody>{(res.preview || []).map((r: any) => (
@@ -4813,7 +4742,7 @@ export function ImportPage() {
                 <input className="input mt-1" value={editForm.city} onChange={(e) => setEditForm({ ...editForm, city: e.target.value })} />
               </div>
               <div>
-                <label className="text-xs font-medium text-graphite-600">No. of cars</label>
+                <label className="text-xs font-medium text-graphite-600">No. of vehicles</label>
                 <input className="input mt-1" value={editForm.cars} onChange={(e) => setEditForm({ ...editForm, cars: e.target.value })} />
               </div>
               <div>
@@ -4953,7 +4882,7 @@ const DETAILED_LEAD_COLUMNS: Array<{ key: string; label: string; cls: string; mo
   { key: 'email', label: 'Email', cls: '!text-left' },
   { key: 'city', label: 'City', cls: '!text-center' },
   { key: 'contact_number', label: 'Contact', cls: '!text-center', nowrap: true },
-  { key: 'cars', label: 'Cars', cls: '!text-center' },
+  { key: 'cars', label: 'Vehicles', cls: '!text-center' },
   { key: 'product', label: 'Product', cls: '!text-left' },
   { key: 'source', label: 'Source', cls: '!text-center' },
   { key: 'status', label: 'Current Status', cls: '!text-center' },
@@ -4997,7 +4926,7 @@ export function Reports() {
     { id: 'product', title: 'Product Wise Report', description: 'Leads by product with progress history counts including converted.', accent: 'bg-[#0f766e]' },
     { id: 'category', title: 'Category Wise Report', description: 'A+ (Immediate), A (3-6 months), B (6-9 months), C (Planning Stage) funnel table plus chart.', accent: 'bg-[#0e7490]' },
     { id: 'lead_value', title: 'Lead Value Report', description: 'Total lead value by product, source and period with charts.', accent: 'bg-[#3F6212]' },
-    { id: 'quotation', title: 'Quotation Report', description: 'Only Quotation sent leads — order value, GST and grand total.', accent: 'bg-[#b45309]' },
+    { id: 'quotation', title: 'Quotation Report', description: 'Quotation sent leads + standalone templates (one row per option) — order value, GST and grand total.', accent: 'bg-[#b45309]' },
     { id: 'employee', title: 'Employee Workload Report', description: 'Assigned lead count per employee.', accent: 'bg-[#334155]' },
     { id: 'monthly', title: 'Monthly Lead Volume', description: 'Pick a month range, view the chart and table, then download Excel or PDF.', accent: 'bg-[#4338ca]' },
     { id: 'detailed', title: 'Detailed Lead Report', description: 'Full lead-page details — filter by week, month, or custom date range; view table and download Excel/PDF.', accent: 'bg-[#0f172a]' },
@@ -5838,6 +5767,9 @@ export function Reports() {
                 <span><b>Effective From:</b> {quotationReport.effective_from || 'All time'}</span>
                 <span><b>Effective To:</b> {quotationReport.effective_to || 'All time'}</span>
                 <span><b>Quotations:</b> {quotationReport.totals?.count ?? 0}</span>
+                {(quotationReport.totals?.template_count ?? 0) > 0 && (
+                  <span><b>Templates:</b> {quotationReport.totals.template_count} ({quotationReport.totals.template_options ?? 0} options)</span>
+                )}
               </div>
             )}
             <TableScroll minWidthClass="min-w-[1420px]">
@@ -5878,7 +5810,7 @@ export function Reports() {
                       <td className="td text-center">{r.sno ?? i + 1}</td>
                       <td className="td text-center font-mono text-xs whitespace-nowrap !px-1">{r.ref || '—'}</td>
                       <td className="td text-center whitespace-nowrap">{r.date || '—'}</td>
-                      <td className="td text-center font-medium whitespace-nowrap px-1">{r.enquiry_number || '—'}</td>
+                      <td className="td text-center font-medium whitespace-nowrap px-1">{r.source === 'template' ? <span className="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-semibold" title="Standalone quotation template">Template</span> : (r.enquiry_number || '—')}</td>
                       <td className="td text-center">{r.customer_name || '—'}</td>
                       <td className="td text-center">{r.company_name || '—'}</td>
                       <td className="td text-center">{r.state || '—'}</td>
@@ -5901,7 +5833,7 @@ export function Reports() {
                 </tbody>
               </table>
               {quotationReport && !(quotationReport.rows || []).length && (
-                <EmptyState title="No saved quotations in this range" hint="Only Quotation sent leads with a saved quotation form (REF) appear here." />
+                <EmptyState title="No saved quotations in this range" hint="Saved lead quotations (REF) and standalone templates (one row per option) appear here." />
               )}
             </TableScroll>
           </div>

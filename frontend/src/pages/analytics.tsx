@@ -52,6 +52,8 @@ const FILTER_OPTIONS = [
       'Shuttle Parking',
       'Car Elevator',
       'ASRS Parking',
+      'Bike Parking',
+      'Others',
     ],
   },
   {
@@ -106,6 +108,8 @@ const PRODUCT_COLORS: Record<string, string> = {
   'Shuttle Parking': '#0891B2',
   'Car Elevator': '#CA8A04',
   'ASRS Parking': '#DC2626',
+  'Bike Parking': '#0F766E',
+  'Others': '#64748B',
 };
 
 function seriesColor(label: string, index: number, groupBy?: string | null) {

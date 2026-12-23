@@ -7,6 +7,7 @@ import { Dashboard, EmployeeDashboard, EmployeeLeads, EmployeeReport, EmployeesP
 const Analytics = lazy(() => import('../pages/analytics').then((m) => ({ default: m.Analytics })));
 const CreateLead = lazy(() => import('../pages/createLead').then((m) => ({ default: m.CreateLead })));
 const EmployeeDailyReport = lazy(() => import('../pages/dailyReport').then((m) => ({ default: m.EmployeeDailyReport })));
+const QuotationTemplate = lazy(() => import('../pages/quotationTemplate').then((m) => ({ default: m.QuotationTemplate })));
 
 function Role({ children, roles }: { children: React.ReactElement; roles?: string[] }) {
   const token = localStorage.getItem('token');
@@ -48,6 +49,7 @@ export function AppRoutes() {
           <Route path="/report-history" element={<Role roles={['ADMIN']}><ReportHistory /></Role>} />
           <Route path="/my-report" element={<Role roles={['EMPLOYEE']}><EmployeeReport /></Role>} />
           <Route path="/daily-report" element={<Role roles={['EMPLOYEE']}><EmployeeDailyReport /></Role>} />
+          <Route path="/quotation-template" element={<Role roles={['EMPLOYEE']}><QuotationTemplate /></Role>} />
           <Route path="/analytics" element={<Role roles={['ADMIN']}><Analytics /></Role>} />
           <Route path="/notifications" element={<Role><NotificationsPage /></Role>} />
           <Route path="/" element={<Navigate to="/dashboard" replace />} />

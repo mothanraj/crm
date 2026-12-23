@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.api import admin_maintenance, analytics, auth, dashboard, employees, exports, importer, leads, leads_export, stream
+from app.api import admin_maintenance, analytics, auth, dashboard, employees, exports, importer, leads, leads_export, quotation_template, stream
 from app.core.config import settings
 from app.core.http_middleware import RateLimitMiddleware, RequestContextMiddleware
 from app.db.session import engine
@@ -71,6 +71,7 @@ app.include_router(analytics.router)
 app.include_router(employees.router)
 app.include_router(admin_maintenance.router)
 app.include_router(stream.router)
+app.include_router(quotation_template.router)
 
 
 @app.get("/health")

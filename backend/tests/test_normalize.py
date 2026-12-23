@@ -47,3 +47,44 @@ def test_car_count_rules():
     assert normalize_car_count("9", "Shuttle Parking") == (9, None)
     assert normalize_car_count("11", "ASRS Parking") == (11, None)
     assert normalize_car_count("3", "Two Post Stack Parking")[1]
+    # Bike Parking: vehicles like cars before — even ≥2 (2 bikes = 1 unit).
+    assert normalize_car_count("10", "Bike Parking") == (10, None)
+    assert normalize_car_count("3", "Bike Parking")[0] is None
+    assert "Bike Parking" in normalize_car_count("3", "Bike Parking")[1]
+    assert normalize_car_count("1", "Bike Parking")[0] is None
+    # Others: no unit minimums — blank stays blank, 1 and odd counts allowed.
+    assert normalize_car_count("", "Others") == (None, None)
+    assert normalize_car_count("1", "Others") == (1, None)
+    assert normalize_car_count("7", "Others") == (7, None)
+    assert normalize_car_count("0", "Others")[0] is None
+
+
+def test_form_cars_bike_even_only_and_others_exempt():
+    from app.api.leads import _validate_form_cars
+
+    # Bike Parking: odd rejected with a Bike Parking message, even accepted.
+    count, err = _validate_form_cars("3", "Bike Parking")
+    assert count is None and "Bike Parking" in err and "even" in err
+    assert _validate_form_cars("10", "Bike Parking") == (10, None)
+    assert _validate_form_cars("1", "Bike Parking")[0] is None
+    # Others: exempt from min-2/even rules.
+    assert _validate_form_cars("", "Others") == (None, None)
+    assert _validate_form_cars("1", "Others") == (1, None)
+    assert _validate_form_cars("7", "Others") == (7, None)
+
+
+def test_bike_and_others_pricing():
+    from app.services.pricing import calc_lead_value, price_for_product
+
+    assert price_for_product("Bike Parking") == 25000
+    assert price_for_product("Others") == 500000
+    # Bike: 10 vehicles (5 units of 2) × ₹25,000/vehicle = ₹2,50,000.
+    r = calc_lead_value(10, 25000, product_name="Bike Parking")
+    assert r["lead_value"] == 250000 and r["gst_amount"] == 45000
+    # Others: ₹5,00,000 per vehicle × quantity; blank quantity = no value yet.
+    r = calc_lead_value(5, 500000, product_name="Others")
+    assert r["lead_value"] == 2500000 and r["base_value"] == 2500000 and r["gst_amount"] == 450000
+    r = calc_lead_value(1, 500000, product_name="Others")
+    assert r["lead_value"] == 500000 and r["gst_amount"] == 90000
+    r = calc_lead_value(None, 500000, product_name="Others")
+    assert r["lead_value"] is None and r["gst_amount"] is None

@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, TimeoutError as SATimeoutError
@@ -5,6 +7,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
 from app.core.config import settings
+
+log = logging.getLogger(__name__)
 
 _URL = settings.DATABASE_URL or ""
 # Supabase Session pooler (port 5432) caps concurrent clients (~15 on free/pro).
@@ -49,19 +53,36 @@ def _db_down(exc: BaseException) -> HTTPException:
     )
 
 
+# Only connection-class failures mean "database down". Programming/data
+# errors (e.g. a missing table before its migration runs) are DBAPIError
+# subclasses too — converting those to 503 hid the real cause. Let them
+# propagate to the global handler (logged traceback + 500) instead.
+_CONNECTION_ERRORS = (OperationalError, InterfaceError, SATimeoutError)
+
+
+def _log_db_error(exc: BaseException) -> None:
+    orig = getattr(exc, "orig", None) or exc
+    message = " ".join(str(orig).split())[:300]
+    log.warning("Database error (%s): %s", type(exc).__name__, message)
+
+
 def get_db():
     try:
         db = SessionLocal()
-    except (OperationalError, InterfaceError, DBAPIError, SATimeoutError) as exc:
+    except _CONNECTION_ERRORS as exc:
+        _log_db_error(exc)
         raise _db_down(exc) from exc
     try:
         yield db
-    except (OperationalError, InterfaceError, DBAPIError, SATimeoutError) as exc:
+    except DBAPIError as exc:
         try:
             db.rollback()
         except Exception:
             pass
-        raise _db_down(exc) from exc
+        _log_db_error(exc)
+        if isinstance(exc, _CONNECTION_ERRORS):
+            raise _db_down(exc) from exc
+        raise
     finally:
         try:
             db.close()

@@ -10,6 +10,7 @@ const NAV = [
   { to: '/create-lead', label: 'Create Lead', icon: '＋', roles: ['ADMIN'] },
   { to: '/my-report', label: 'Reports', icon: '▥', roles: ['EMPLOYEE'] },
   { to: '/daily-report', label: 'Daily Report', icon: '🗓', roles: ['EMPLOYEE'] },
+  { to: '/quotation-template', label: 'Quotation Template', icon: '🧾', roles: ['EMPLOYEE'] },
   { to: '/import', label: 'Import', icon: '⤴', roles: ['ADMIN'] },
   { to: '/employees', label: 'Employees', icon: '👤', roles: ['ADMIN'] },
   { to: '/employee-leads', label: 'Employee Leads', icon: '👥', roles: ['ADMIN'] },

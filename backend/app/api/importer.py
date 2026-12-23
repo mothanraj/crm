@@ -470,7 +470,7 @@ def _create_lead_from_raw(db: Session, raw: dict, admin: User, *, force: bool = 
                 city=city,
                 product_raw=str(raw.get("product") or "").strip(),
                 requirement=str(raw.get("requirement") or "").strip(),
-                quantity_raw=str(count),
+                quantity_raw=str(count) if count is not None else "",
                 quantity_num=count,
                 priority=str(raw.get("priority") or "").strip(),
                 first_contact_notes=str(raw.get("remarks") or "").strip(),
@@ -588,7 +588,7 @@ async def upload_excel(file: UploadFile = File(...), sheet: str = Form(""),
                 rec["errors"] = [car_error]
                 invalids.append(rec)
             else:
-                rec["cars"] = str(count)
+                rec["cars"] = str(count) if count is not None else ""
                 if classified["phone_norm"]:
                     seen_phones.add(classified["phone_norm"])
         preview.append(rec)
@@ -702,7 +702,7 @@ def _run_import_job(bid: str, admin_id: str) -> None:
                         city=str(rec.get("city") or ""),
                         product_raw=str(rec.get("product") or "").strip(),
                         requirement=str(rec.get("requirement") or "").strip(),
-                        quantity_raw=str(count),
+                        quantity_raw=str(count) if count is not None else "",
                         quantity_num=count,
                         priority=str(rec.get("priority") or "").strip(),
                         first_contact_notes=str(rec.get("remarks") or "").strip(),

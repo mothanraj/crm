@@ -391,6 +391,7 @@ def list_leads(db: Session = Depends(get_db), u: User = Depends(current_user),
                     "revision": qrow.revision,
                     "amount_excl": _money_str(qrow.amount_excl),
                     "grand_total": _money_str(qrow.grand_total),
+                    "to_name": str(_quote_notes_payload(qrow).get("to_name") or "").strip(),
                 }
             items.append(_serialize(
                 r, db,
@@ -409,6 +410,7 @@ def list_leads(db: Session = Depends(get_db), u: User = Depends(current_user),
                 "revision": qrow.revision,
                 "amount_excl": _money_str(qrow.amount_excl),
                 "grand_total": _money_str(qrow.grand_total),
+                "to_name": str(_quote_notes_payload(qrow).get("to_name") or "").strip(),
             }
         qhist = list(quote_value_hist_by_lead.get(r.id) or [])
         # Fallback: current form/lead value when no Quotation Form activity yet
@@ -505,29 +507,34 @@ def employee_summary(db: Session = Depends(get_db), u: User = Depends(current_us
 
 
 def _validate_form_cars(raw, product_name: str) -> tuple[int | None, str | None]:
-    """Create Lead cars rule.
+    """Create Lead vehicles rule.
 
     ≥ 2 any whole number: Puzzle, Pit Puzzle, Shuttle, Car Elevator, ASRS.
-    ≥ 2 even only: Two Post, Four Post, Pit Stack, Tower.
+    ≥ 2 even only: Two Post, Four Post, Pit Stack, Tower, Bike Parking.
+    Others: any whole number from 1 (value is flat — quantity does not apply).
     Blank is allowed (optional).
     """
     text = str(raw if raw is not None else "").strip()
     if not text:
         return None, None
+    product = canonical_product_name(product_name) or (product_name or "").strip()
     try:
         value = float(text)
     except (TypeError, ValueError):
-        return None, "You have entered wrong No. of Cars — must be a number"
+        return None, "You have entered wrong No. of Vehicles — must be a number"
+    if product == "Others":
+        if value != int(value) or value < 1:
+            return None, "You have entered wrong No. of Vehicles — whole number starting at 1"
+        return int(value), None
     if value != int(value) or value < 2:
-        return None, "You have entered wrong No. of Cars — whole number starting at 2"
+        return None, "You have entered wrong No. of Vehicles — whole number starting at 2"
     cars = int(value)
-    product = canonical_product_name(product_name) or (product_name or "").strip()
     if not product or allows_odd_cars(product):
         return cars, None
     if cars % 2 != 0:
         return None, (
-            "You have entered wrong No. of Cars — even numbers only for "
-            "Tower / Two Post / Four Post / Pit Stack Parking"
+            "You have entered wrong No. of Vehicles — even numbers only for "
+            "Tower / Two Post / Four Post / Pit Stack / Bike Parking"
         )
     return cars, None
 
@@ -881,7 +888,7 @@ def update_lead(lid: UUID, body: LeadUpdate, db: Session = Depends(get_db), u: U
         count, car_error = normalize_car_count(raw, product_name)
         if car_error:
             raise HTTPException(400, car_error)
-        lead.quantity_raw = str(count)
+        lead.quantity_raw = str(count) if count is not None else ""
         lead.quantity_num = count
         pricing_changed = True
 
@@ -1239,31 +1246,42 @@ def _quotation_form_dict(db: Session, lead: Lead, quote: Quotation | None = None
 
     product = db.get(Product, lead.product_id) if lead.product_id else None
     product_name = (product.name if product else "") or (lead.product_raw or "Parking System")
+    # Bike Parking prices per 2-bike unit in quotations. Others uses the
+    # entered vehicle count directly (₹5,00,000 per vehicle), like regular products.
+    _canon_product = canonical_product_name(product_name)
+    _is_bike = _canon_product == "Bike Parking"
+    _is_others = _canon_product == "Others"
     notes = _quote_notes_payload(quote)
-    units = float(quote.units) if quote and quote.units is not None else (
-        float(lead.quantity_num) if lead.quantity_num is not None else 0
-    )
+    _lead_units = float(lead.quantity_num) if lead.quantity_num is not None else 0
+    _lead_cost = float(lead.price_per_car) if lead.price_per_car is not None else 0
+    if quote and quote.units is not None:
+        units = float(quote.units)
+    elif _is_bike:
+        units = _lead_units / 2
+    else:
+        units = _lead_units
     unit_cost = float(notes["unit_cost"]) if notes.get("unit_cost") is not None else (
-        float(lead.price_per_car) if lead.price_per_car is not None else 0
+        _lead_cost * 2 if _is_bike else _lead_cost
     )
     to_name = (notes.get("to_name") or "").strip() or (lead.company_name or lead.customer_name or "").strip() or "—"
     address_parts = [p for p in [(lead.location or "").strip(), (lead.city or "").strip()] if p]
     to_address = (notes.get("to_address") or "").strip() or ("\n".join(address_parts) if address_parts else "—")
     cars_label = int(units) if units and float(units) == int(float(units)) else (units or "")
-    subject = (notes.get("subject") or "").strip() or f"Offer for {product_name}- {cars_label} Cars"
+    _count_word = "Vehicles" if (_is_bike or _is_others) else "Cars"
+    subject = (notes.get("subject") or "").strip() or f"Offer for {product_name}- {cars_label} {_count_word}"
     product_description = (notes.get("product_description") or "").strip() or (
         f"Design, Manufacture, Supply and Erection of {product_name}"
     )
     # Current lead values, unfrozen by any saved quotation. The form uses these
     # only when the user explicitly clicks "Use current lead details".
-    lead_units = float(lead.quantity_num) if lead.quantity_num is not None else 0
-    lead_unit_cost = float(lead.price_per_car) if lead.price_per_car is not None else 0
+    lead_units = _lead_units / 2 if _is_bike else _lead_units
+    lead_unit_cost = _lead_cost * 2 if _is_bike else _lead_cost
     lead_to_name = (lead.company_name or lead.customer_name or "").strip()
     lead_to_address = "\n".join(address_parts)
     lead_cars_label = (
         int(lead_units) if lead_units and float(lead_units) == int(float(lead_units)) else (lead_units or "")
     )
-    lead_subject = f"Offer for {product_name}- {lead_cars_label} Cars"
+    lead_subject = f"Offer for {product_name}- {lead_cars_label} {_count_word}"
     lead_product_description = f"Design, Manufacture, Supply and Erection of {product_name}"
     payment_terms = (notes.get("payment_terms") or "").strip() or DEFAULT_PAYMENT_TERMS
     delivery_period = normalize_delivery_period(notes.get("delivery_period"))
@@ -1450,7 +1468,7 @@ def download_quotation_form_pdf(lid: UUID, db: Session = Depends(get_db), u: Use
     from fastapi.responses import StreamingResponse
     from io import BytesIO
     from urllib.parse import quote as url_quote
-    from app.services.quotation_form import build_quotation_form_pdf, quotation_pdf_filename
+    from app.services.quotation_form import build_quotation_form_pdf, first_to_line, quotation_pdf_filename
 
     lead = _owned_lead(db, lid, u)
     quote = (
@@ -1463,7 +1481,12 @@ def download_quotation_form_pdf(lid: UUID, db: Session = Depends(get_db), u: Use
         raise HTTPException(400, "Save the quotation form before downloading PDF")
     payload = _quotation_form_dict(db, lead, quote)
     content = build_quotation_form_pdf(payload)
-    filename = quotation_pdf_filename(payload["quotation_number"], lead.customer_name, lead.company_name)
+    # Name the file after the printed To: first non-empty To line, then lead names.
+    filename = quotation_pdf_filename(
+        payload["quotation_number"],
+        first_to_line(payload.get("to_name")) or (lead.customer_name or "").strip(),
+        lead.company_name,
+    )
     disposition = f'attachment; filename="{filename}"'
     if not filename.isascii():
         fallback = filename.encode("ascii", "ignore").decode()

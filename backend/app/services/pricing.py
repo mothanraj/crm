@@ -27,6 +27,10 @@ PRODUCT_PRICES: dict[str, int] = {
     "Shuttle Parking": 500_000,
     "Car Elevator": 2_000_000,
     "ASRS Parking": 500_000,
+    # Per VEHICLE (bike): 1 unit = 2 bikes = ₹50,000 per unit in quotations.
+    "Bike Parking": 25_000,
+    # Per vehicle: lead value = number of vehicles × this price (blank = no value yet).
+    "Others": 500_000,
 }
 
 CANONICAL_PRODUCTS = list(PRODUCT_PRICES.keys())

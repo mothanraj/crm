@@ -13,6 +13,8 @@ const PRODUCTS = [
   'Shuttle Parking',
   'Car Elevator',
   'ASRS Parking',
+  'Bike Parking',
+  'Others',
 ] as const;
 
 const SOURCES = [
@@ -57,12 +59,18 @@ const ODD_OK_PRODUCTS = new Set([
 function validateCars(raw: string, product: string): string | null {
   const text = (raw || '').trim();
   if (!text) return null;
-  if (!/^\d+$/.test(text)) return 'You have entered wrong No. of Cars — numbers only, whole number ≥ 2';
+  if (!/^\d+$/.test(text)) return 'You have entered wrong No. of Vehicles — numbers only, whole number ≥ 2';
   const n = Number(text);
-  if (!Number.isInteger(n) || n < 2) return 'You have entered wrong No. of Cars — whole number starting at 2';
+  if (product === 'Others') {
+    // Per-vehicle pricing (₹5,00,000 × vehicles): no min-2/even rules.
+    if (!Number.isInteger(n) || n < 1) return 'You have entered wrong No. of Vehicles — whole number starting at 1';
+    return null;
+  }
+  if (!Number.isInteger(n) || n < 2) return 'You have entered wrong No. of Vehicles — whole number starting at 2';
   if (!product || ODD_OK_PRODUCTS.has(product)) return null;
   if (n % 2 !== 0) {
-    return 'You have entered wrong No. of Cars — even numbers only for Tower / Two Post / Four Post / Pit Stack Parking';
+    if (product === 'Bike Parking') return 'Bike Parking accepts even number of vehicles only (2 bikes = 1 unit) — odd numbers are not allowed';
+    return 'You have entered wrong No. of Vehicles — even numbers only for Tower / Two Post / Four Post / Pit Stack / Bike Parking';
   }
   return null;
 }
@@ -340,13 +348,18 @@ export function CreateLead() {
           {field('City', (
             <input className="input w-full" value={form.city} onChange={(e) => set('city', e.target.value)} />
           ))}
-          {field('No. of Cars', (
-            <input
-              className="input w-full"
-              inputMode="numeric"
-              value={form.number_of_cars}
-              onChange={(e) => set('number_of_cars', e.target.value.replace(/\D/g, ''))}
-            />
+          {field('No. of Vehicles', (
+            <>
+              <input
+                className="input w-full"
+                inputMode="numeric"
+                value={form.number_of_cars}
+                onChange={(e) => set('number_of_cars', e.target.value.replace(/\D/g, ''))}
+              />
+              {form.product_name && validateCars(form.number_of_cars, form.product_name) && (
+                <p className="text-red-600 text-xs mt-1">{validateCars(form.number_of_cars, form.product_name)}</p>
+              )}
+            </>
           ))}
           {field('Lead Source', (
             <select className="input w-full" value={form.source_name} onChange={(e) => set('source_name', e.target.value)}>

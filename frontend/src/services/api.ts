@@ -5,6 +5,21 @@ export const api = axios.create({
   timeout: 15000,
 });
 
+/** Human-readable message from an API error. Never returns the raw `detail`
+ *  payload: FastAPI validation errors arrive as an array of objects, and
+ *  putting that straight into React state crashes the render. */
+export function apiErrorMessage(e: any, fallback: string): string {
+  const detail = e?.response?.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (Array.isArray(detail) && detail.length) {
+    return detail.map((x: any) => (typeof x === 'string' ? x : x?.msg || 'Invalid input')).join('; ');
+  }
+  if (detail && typeof detail === 'object' && typeof detail.msg === 'string' && detail.msg.trim()) return detail.msg.trim();
+  if (e?.code === 'ECONNABORTED') return `${fallback} — request timed out, please retry.`;
+  if (e?.response?.status) return `${fallback} (HTTP ${e.response.status})`;
+  return fallback;
+}
+
 api.interceptors.request.use((c) => {
   const t = localStorage.getItem('token');
   if (t) c.headers.Authorization = `Bearer ${t}`;
