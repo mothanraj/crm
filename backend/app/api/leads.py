@@ -20,7 +20,7 @@ from app.schemas import (
 )
 from app.services import live
 from app.services.lead_service import (
-    FOLLOWUP_SLA_HOURS, assign, auto_assign, change_status,
+    FOLLOWUP_SLA_HOURS, NOT_ADDED_PROJECT, assign, auto_assign, change_status,
     employee_by_name, next_enquiry_number, notify_admins,
     open_reassignment_request, record_first_contact, refresh_followup_sla,
     remember_assignment, set_followup_deadline, stop_followup_sla, validate_assignee,
@@ -208,7 +208,7 @@ def _lookup(db, model, name: str):
 def _owned_lead(db: Session, lid: UUID, u: User) -> Lead:
     """404 if missing; EMPLOYEEs may only touch their own assigned leads."""
     lead = db.get(Lead, lid)
-    if not lead:
+    if not lead or getattr(lead, "is_added_project", False):
         raise HTTPException(404, "Not found")
     role = getattr(getattr(u, "role", None), "name", None)
     # Deny by default: only the two seeded roles may reach lead data, and
@@ -260,7 +260,7 @@ def list_leads(db: Session = Depends(get_db), u: User = Depends(current_user),
     light_mode = light in ("1", "true", "yes")
     page = max(1, page)
     size = min(max(1, size), 100)
-    q = db.query(Lead).filter(Lead.is_active.is_(True))
+    q = db.query(Lead).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
     if u.role and u.role.name == "EMPLOYEE":
         q = q.filter(Lead.primary_employee_id == u.id)
     if search:
@@ -450,7 +450,7 @@ def employee_summary(db: Session = Depends(get_db), u: User = Depends(current_us
     if cached is not None:
         return cached
 
-    filters = [Lead.is_active.is_(True)]
+    filters = [Lead.is_active.is_(True), NOT_ADDED_PROJECT]
     if target_id:
         filters.append(Lead.primary_employee_id == target_id)
 
@@ -763,10 +763,14 @@ def decline_reassignment(
 @router.get("/{lid}")
 def get_lead(lid: UUID, db: Session = Depends(get_db), u: User = Depends(current_user)):
     lead = db.get(Lead, lid)
-    if not lead:
+    if not lead or getattr(lead, "is_added_project", False):
         raise HTTPException(404, "Not found")
     if u.role and u.role.name == "EMPLOYEE" and lead.primary_employee_id != u.id:
-        raise HTTPException(403, "Not assigned")
+        # Converted CRM leads are shared as read-only projects in Project List
+        # even when owned by another employee (all mutations stay locked).
+        status = db.get(LeadStatus, lead.status_id) if lead.status_id else None
+        if not status or status.name != "Converted":
+            raise HTTPException(403, "Not assigned")
     acts = (
         db.query(LeadActivity)
         .filter_by(lead_id=lid)

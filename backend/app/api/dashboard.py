@@ -17,6 +17,7 @@ from app.core.deps import current_user
 from app.db.session import get_db
 from app.models import DailyRemark, DailyTileOverride, Lead, LeadActivity, LeadAssignment, LeadSource, LeadStatus, LeadStatusHistory, Notification, Product, Quotation, QuotationTemplate, SiteVisit, User
 from app.schemas import DailyRemarkIn, DailyRemarkUpdate, DailyTileIn
+from app.services.lead_service import NOT_ADDED_PROJECT
 from app.services.normalize import CANONICAL_PRODUCTS, CANONICAL_SOURCES, canonical_source
 from app.services.pricing import PRODUCT_PRICES, calc_lead_value, price_for_product
 from app.services.ttl_cache import TTLCache, register
@@ -207,7 +208,7 @@ def _emp_clauses(u: User | None):
 
 
 def _date_filter(start: date | None, end: date | None, u: User | None = None):
-    clauses = [Lead.is_active.is_(True), *_emp_clauses(u)]
+    clauses = [Lead.is_active.is_(True), NOT_ADDED_PROJECT, *_emp_clauses(u)]
     if start:
         clauses.append(Lead.enquiry_date >= start)
     if end:
@@ -269,7 +270,7 @@ def _dashboard_history_payload(
     """
     activity_day = func.date(func.timezone("Asia/Kolkata", LeadActivity.activity_at))
     act_filters = [
-        Lead.is_active.is_(True),
+        Lead.is_active.is_(True), NOT_ADDED_PROJECT,
         LeadActivity.activity_type == "Work Progress",
     ]
     if start:
@@ -308,7 +309,7 @@ def _dashboard_history_payload(
         db.query(func.count(func.distinct(Quotation.lead_id)))
         .join(Lead, Lead.id == Quotation.lead_id)
         .filter(
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             Quotation.quotation_date.isnot(None),
         )
     )
@@ -469,26 +470,26 @@ def _dashboard_history_payload(
 def _kpis(db: Session, u: User | None = None):
     emp = _emp_clauses(u)
     is_emp = _is_employee(u)
-    total = db.query(Lead).filter(Lead.is_active.is_(True), *emp).count()
+    total = db.query(Lead).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp).count()
     by_status = dict(db.query(LeadStatus.name, func.count(Lead.id)).join(
-        Lead, Lead.status_id == LeadStatus.id).filter(Lead.is_active.is_(True), *emp).group_by(LeadStatus.name).all())
+        Lead, Lead.status_id == LeadStatus.id).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp).group_by(LeadStatus.name).all())
     new_lead = by_status.get(STATUS_NEW, 0)
-    overdue = db.query(Lead).filter(Lead.sla_state == "OVERDUE", Lead.is_active.is_(True), *emp).count()
+    overdue = db.query(Lead).filter(Lead.sla_state == "OVERDUE", Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp).count()
     needs_first_contact = db.query(Lead).filter(
-        Lead.is_active.is_(True),
+        Lead.is_active.is_(True), NOT_ADDED_PROJECT,
         Lead.first_contact_at.is_(None),
         Lead.primary_employee_id.isnot(None),
         *emp,
     ).count()
     contacted = db.query(Lead).filter(
-        Lead.is_active.is_(True), Lead.first_contact_at.isnot(None), *emp
+        Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.first_contact_at.isnot(None), *emp
     ).count()
-    unassigned = 0 if is_emp else db.query(Lead).filter(Lead.primary_employee_id.is_(None), Lead.is_active.is_(True)).count()
+    unassigned = 0 if is_emp else db.query(Lead).filter(Lead.primary_employee_id.is_(None), Lead.is_active.is_(True), NOT_ADDED_PROJECT).count()
     mapped = sum(by_status.get(s, 0) for s in DASHBOARD_MAPPED)
     latest_assignments = (
         db.query(LeadAssignment)
         .join(Lead, Lead.id == LeadAssignment.lead_id)
-        .filter(LeadAssignment.is_current.is_(True), Lead.is_active.is_(True), *emp)
+        .filter(LeadAssignment.is_current.is_(True), Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp)
         .order_by(LeadAssignment.assigned_at.desc())
         .limit(5)
         .all()
@@ -517,7 +518,7 @@ def _kpis(db: Session, u: User | None = None):
         for lead, employee_name in (
             db.query(Lead, User.name)
             .outerjoin(User, User.id == Lead.primary_employee_id)
-            .filter(Lead.is_active.is_(True), Lead.quotation_value.isnot(None))
+            .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.quotation_value.isnot(None))
             .order_by(Lead.updated_at.desc()).all()
         ):
             quoted_customers.append({
@@ -532,7 +533,7 @@ def _kpis(db: Session, u: User | None = None):
     total_quotation_value = _as_rupee(
         db.query(func.coalesce(func.sum(Lead.quotation_value), 0))
         .join(LeadStatus, Lead.status_id == LeadStatus.id)
-        .filter(Lead.is_active.is_(True), LeadStatus.name == STATUS_QUOTE, *emp)
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, LeadStatus.name == STATUS_QUOTE, *emp)
         .scalar()
         or 0
     )
@@ -542,7 +543,7 @@ def _kpis(db: Session, u: User | None = None):
     converted_rows = (
         db.query(Lead.id, Lead.lead_value, Lead.quotation_value)
         .join(LeadStatus, Lead.status_id == LeadStatus.id)
-        .filter(Lead.is_active.is_(True), LeadStatus.name == STATUS_CONVERTED, *emp)
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, LeadStatus.name == STATUS_CONVERTED, *emp)
         .all()
     )
     total_converted_lead_value = sum(_converted_amounts(db, converted_rows).values())
@@ -550,7 +551,7 @@ def _kpis(db: Session, u: User | None = None):
     pending_lead_value = _as_rupee(
         db.query(func.coalesce(func.sum(Lead.lead_value), 0))
         .join(LeadStatus, Lead.status_id == LeadStatus.id)
-        .filter(Lead.is_active.is_(True), LeadStatus.name == STATUS_ASSIGNED, *emp)
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, LeadStatus.name == STATUS_ASSIGNED, *emp)
         .scalar()
         or 0
     )
@@ -560,7 +561,7 @@ def _kpis(db: Session, u: User | None = None):
     quotation_sent_rows = db.query(LeadActivity.lead_id).join(
         Lead, Lead.id == LeadActivity.lead_id
     ).filter(
-        Lead.is_active.is_(True),
+        Lead.is_active.is_(True), NOT_ADDED_PROJECT,
         LeadActivity.activity_type == "Work Progress",
         LeadActivity.outcome == STATUS_QUOTE,
         *emp,
@@ -571,7 +572,7 @@ def _kpis(db: Session, u: User | None = None):
         db.query(func.count(func.distinct(LeadActivity.lead_id)))
         .join(Lead, Lead.id == LeadActivity.lead_id)
         .filter(
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             LeadActivity.activity_type == "Work Progress",
             LeadActivity.outcome == STATUS_CONVERTED,
             LeadActivity.lead_id.in_(quotation_sent_lead_ids),
@@ -583,7 +584,7 @@ def _kpis(db: Session, u: User | None = None):
     for status_name, review, n in (
         db.query(LeadStatus.name, Lead.customer_review, func.count(Lead.id))
         .join(Lead, Lead.status_id == LeadStatus.id)
-        .filter(Lead.is_active.is_(True), *emp)
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp)
         .group_by(LeadStatus.name, Lead.customer_review)
         .all()
     ):
@@ -631,12 +632,12 @@ def _kpis(db: Session, u: User | None = None):
         "unassigned": unassigned,
         "quotations": (
             db.query(Quotation).join(Lead, Quotation.lead_id == Lead.id)
-            .filter(Lead.is_active.is_(True), *emp).count()
+            .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp).count()
             if is_emp else db.query(Quotation).count()
         ),
         "visits": (
             db.query(SiteVisit).join(Lead, SiteVisit.lead_id == Lead.id)
-            .filter(Lead.is_active.is_(True), *emp).count()
+            .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp).count()
             if is_emp else db.query(SiteVisit).count()
         ),
         "status_category": status_category,
@@ -684,7 +685,7 @@ def dashboard_queue(
     limit: int = Query(500, ge=1, le=1000),
 ):
     """To-do queue without pulling every assigned lead into the browser."""
-    base = [Lead.is_active.is_(True), *_emp_clauses(u)]
+    base = [Lead.is_active.is_(True), NOT_ADDED_PROJECT, *_emp_clauses(u)]
     pending_filter = [*base, Lead.first_contact_at.is_(None)]
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     struck_filter = [
@@ -959,17 +960,17 @@ def _converted_amounts(db: Session, leads: list) -> dict:
 
 def _lead_value_analytics(db: Session, u: User | None = None) -> dict:
     emp = _emp_clauses(u)
-    total_leads = db.query(Lead).filter(Lead.is_active.is_(True), *emp).count()
+    total_leads = db.query(Lead).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp).count()
     total_value = _as_rupee(
         db.query(func.coalesce(func.sum(Lead.lead_value), 0))
-        .filter(Lead.is_active.is_(True), *emp).scalar() or 0
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp).scalar() or 0
     )
     total_cars = int(round(float(
         db.query(func.coalesce(func.sum(Lead.quantity_num), 0))
-        .filter(Lead.is_active.is_(True), *emp).scalar() or 0
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp).scalar() or 0
     )))
     valued = db.query(Lead).filter(
-        Lead.is_active.is_(True), Lead.lead_value.isnot(None), *emp,
+        Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.lead_value.isnot(None), *emp,
     ).count()
     avg_value = _as_rupee(total_value / valued) if valued else 0
 
@@ -977,7 +978,7 @@ def _lead_value_analytics(db: Session, u: User | None = None) -> dict:
         db.query(Product.name, func.coalesce(func.sum(Lead.lead_value), 0), func.count(Lead.id))
         .select_from(Lead)
         .join(Product, Lead.product_id == Product.id)
-        .filter(Lead.is_active.is_(True), *emp)
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp)
         .group_by(Product.name)
         .all()
     )
@@ -990,7 +991,7 @@ def _lead_value_analytics(db: Session, u: User | None = None) -> dict:
     status_rows = (
         db.query(LeadStatus.name, func.coalesce(func.sum(Lead.lead_value), 0), func.count(Lead.id))
         .join(Lead, Lead.status_id == LeadStatus.id)
-        .filter(Lead.is_active.is_(True), *emp)
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, *emp)
         .group_by(LeadStatus.name)
         .all()
     )
@@ -1446,7 +1447,7 @@ def _quotation_report_payload(db: Session, start: date | None, end: date | None,
         .outerjoin(Product, Lead.product_id == Product.id)
         .join(LeadStatus, Lead.status_id == LeadStatus.id)
         .filter(
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
         )
     )
     leads = lead_q.all()
@@ -2162,7 +2163,7 @@ def report_pdf(
 
 
 def _product_wise_rows(db: Session, start: date | None = None, end: date | None = None):
-    filters = [Lead.is_active.is_(True)]
+    filters = [Lead.is_active.is_(True), NOT_ADDED_PROJECT]
     if start:
         filters.append(Lead.enquiry_date >= start)
     if end:
@@ -2189,7 +2190,7 @@ def _product_wise_rows(db: Session, start: date | None = None, end: date | None 
 
 
 def _category_wise_rows(db: Session, start: date | None = None, end: date | None = None):
-    filters = [Lead.is_active.is_(True)]
+    filters = [Lead.is_active.is_(True), NOT_ADDED_PROJECT]
     if start:
         filters.append(Lead.enquiry_date >= start)
     if end:
@@ -2219,7 +2220,7 @@ def _source_wise_rows(db: Session):
 def _customer_review_rows(db: Session):
     rows = dict(
         db.query(Lead.customer_review, func.count(Lead.id))
-        .filter(Lead.is_active.is_(True))
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
         .group_by(Lead.customer_review)
         .all()
     )
@@ -2372,7 +2373,7 @@ def _resolve_month_span(from_month: str | None, to_month: str | None) -> tuple[d
 
 
 def _monthly_rows(db: Session, u: User | None = None, start: date | None = None, end: date | None = None):
-    filters = [Lead.is_active.is_(True), Lead.enquiry_date.isnot(None), *_emp_clauses(u)]
+    filters = [Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.enquiry_date.isnot(None), *_emp_clauses(u)]
     if start:
         filters.append(Lead.enquiry_date >= start)
     if end:
@@ -2418,7 +2419,7 @@ def _monthly_rows(db: Session, u: User | None = None, start: date | None = None,
 
 def _monthly_lead_rows(db: Session, u: User | None = None, start: date | None = None, end: date | None = None):
     """One row per lead in the month range, for the Monthly Lead Volume table."""
-    filters = [Lead.is_active.is_(True), Lead.enquiry_date.isnot(None), *_emp_clauses(u)]
+    filters = [Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.enquiry_date.isnot(None), *_emp_clauses(u)]
     if start:
         filters.append(Lead.enquiry_date >= start)
     if end:
@@ -2594,7 +2595,7 @@ def _detailed_leads_payload(
     starred = bool(lf.get("starred"))
     sort_key = str(lf.get("sort") or "").strip().lower()
 
-    filters = [Lead.is_active.is_(True)]
+    filters = [Lead.is_active.is_(True), NOT_ADDED_PROJECT]
     if start:
         filters.append(Lead.enquiry_date >= start)
     if end:
@@ -2863,7 +2864,7 @@ def _comparison_slice(db: Session, start: date, end: date, category: str | None,
         .outerjoin(LeadStatus, Lead.status_id == LeadStatus.id)
         .outerjoin(LeadSource, Lead.source_id == LeadSource.id)
         .outerjoin(Product, Lead.product_id == Product.id)
-        .filter(Lead.is_active.is_(True), Lead.enquiry_date >= start, Lead.enquiry_date <= end)
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.enquiry_date >= start, Lead.enquiry_date <= end)
         .all()
     )
     by_category = {name: {"leads": 0, "lead_value": 0, "quotation_sent": 0, "quotation_value": 0} for name in COMPARISON_CATEGORIES}
@@ -3021,7 +3022,7 @@ def login_pulse(
         today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     except Exception:
         today = date.today()
-    mine = [Lead.is_active.is_(True), Lead.primary_employee_id == u.id]
+    mine = [Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.primary_employee_id == u.id]
 
     # 1. Overdue ids first (for priority dedup).
     overdue_ids = [
@@ -3144,7 +3145,7 @@ def reminder_pulse(
     rows = (
         db.query(Lead)
         .filter(
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             Lead.primary_employee_id == u.id,
             Lead.sla_state != "COMPLETED",
             Lead.reminder_date.isnot(None),
@@ -3158,7 +3159,7 @@ def reminder_pulse(
     total = (
         db.query(func.count(Lead.id))
         .filter(
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             Lead.primary_employee_id == u.id,
             Lead.sla_state != "COMPLETED",
             Lead.reminder_date.isnot(None),
@@ -3276,7 +3277,7 @@ def daily_report(
         .join(LeadAssignment, LeadAssignment.lead_id == Lead.id)
         .filter(
             LeadAssignment.employee_id == me.id,
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             assign_day == d,
         )
         .order_by(Lead.enquiry_number)
@@ -3496,7 +3497,7 @@ def daily_report_pdf(
         .join(LeadAssignment, LeadAssignment.lead_id == Lead.id)
         .filter(
             LeadAssignment.employee_id == me.id,
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             assign_day == d,
         )
         .order_by(Lead.enquiry_number)

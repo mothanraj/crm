@@ -1,6 +1,8 @@
 """Project List: converted leads as projects, admin-only mutations,
 employee view of own projects only, streamed image/audio files."""
 import asyncio
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
@@ -11,7 +13,9 @@ from sqlalchemy.orm import sessionmaker
 from app.api import projects
 from app.db.base import Base
 from app.models import (
-    Lead, LeadDocument, LeadStatus, LeadStatusHistory, Role, User,
+    EnquirySequence, Lead, LeadActivity, LeadAssignment, LeadDocument, LeadReassignmentRequest, LeadSource,
+    LeadStatus, LeadStatusHistory, Notification, Product, ProductAlias, Quotation,
+    Role, SiteVisit, User,
 )
 from app.utils.storage import LocalStorage
 
@@ -38,11 +42,12 @@ def env(tmp_path, monkeypatch):
     engine = create_engine("sqlite://")
     tables = [
         Role.__table__, User.__table__, LeadStatus.__table__, Lead.__table__,
-        LeadStatusHistory.__table__, LeadDocument.__table__,
+        LeadStatusHistory.__table__, LeadActivity.__table__, LeadAssignment.__table__,
+        LeadDocument.__table__, LeadReassignmentRequest.__table__, Quotation.__table__,
+        SiteVisit.__table__, Notification.__table__,
+        LeadSource.__table__, Product.__table__, ProductAlias.__table__,
+        EnquirySequence.__table__,
     ]
-    # Lead has FKs to lead_sources/products; create those tables too.
-    from app.models import LeadSource, Product
-    tables += [LeadSource.__table__, Product.__table__]
     Base.metadata.create_all(engine, tables=tables)
     db = sessionmaker(bind=engine)()
 
@@ -59,12 +64,14 @@ def env(tmp_path, monkeypatch):
     st_converted = LeadStatus(name="Converted")
     st_follow = LeadStatus(name="In Followup")
     db.add_all([st_converted, st_follow])
+    db.add(Product(name="Two Post Stack Parking", price_per_car=500000, is_active=True))
+    db.add(LeadSource(name="Direct Call", is_active=True))
     db.flush()
 
     def lead(enq, status, emp, project_status="ONGOING", active=True, city="", location="", quotation_value=None):
         row = Lead(
             enquiry_number=enq, customer_name=f"Customer {enq}",
-            contact_number="9999999999", status_id=status.id,
+            contact_number="9999999999", contact_number_norm="9999999999", status_id=status.id,
             primary_employee_id=emp.id if emp else None,
             project_status=project_status, is_active=active,
             city=city, location=location, quotation_value=quotation_value,
@@ -327,3 +334,290 @@ def test_content_access_scoping_and_delete(env):
     assert out["deleted"] is True
     assert db.get(LeadDocument, doc_id) is None
     assert not stored.exists()
+def _project_body(**overrides):
+    body = {
+        "customer_name": "Ravi Kumar",
+        "company_name": "Acme Industries",
+        "contact_number": "9876543210",
+        "city": "Chennai",
+        "enquiry_date": date.today() - timedelta(days=2),
+        "product_name": "Two Post Stack Parking",
+        "number_of_cars": "4",
+        "quotation_value": 2500000,
+        "project_status": "ONGOING",
+        "contact_person": "Ravi Kumar\n9876543210",
+    }
+    body.update(overrides)
+    return projects.ProjectCreate(**body)
+
+
+def test_create_project_full_details_and_listing(env):
+    db = env["db"]
+    out = projects.create_project(_project_body(project_status="COMPLETED"), db, env["admin"])
+
+    assert out["enquiry_number"] == "ENQ-000001"
+    assert out["customer_name"] == "Ravi Kumar"
+    assert out["company_name"] == "Acme Industries"
+    assert out["contact_number"] == "9876543210"
+    assert out["city"] == "Chennai"
+    assert out["product_name"] == "Two Post Stack Parking"
+    assert out["quantity_num"] == 4
+    assert out["quotation_value"] == "2500000"
+    assert out["project_status"] == "COMPLETED"
+    assert out["contact_person"] == "Ravi Kumar\n9876543210"
+
+    lead = db.get(Lead, UUID(out["id"]))
+    assert lead.status_id == env["conv_emp1_completed"].status_id
+    assert lead.sla_state == "COMPLETED"
+    assert lead.primary_employee_id is None
+    assert lead.lead_value and float(lead.lead_value) > 0
+    hist = db.query(LeadStatusHistory).filter_by(lead_id=lead.id).all()
+    assert len(hist) == 1
+    assert hist[0].new_status_id == env["conv_emp1_completed"].status_id
+    assert hist[0].reason == "admin add converted project"
+
+    listed = projects.list_projects(db=db, u=env["admin"])
+    assert listed["total"] == 4
+    assert listed["summary"]["completed"] == 2
+    assert listed["summary"]["total_value"] == 2650000
+    assert out["id"] in _ids(listed)
+    assert _ids(projects.list_projects(db=db, u=env["admin"], search="Ravi Kumar")) == {out["id"]}
+    assert out["id"] in _ids(projects.list_projects(db=db, u=env["admin"], search="Chennai"))
+
+
+def test_create_project_admin_only(env):
+    with pytest.raises(projects.HTTPException) as err:
+        projects.create_project(_project_body(), env["db"], env["emp1"])
+    assert err.value.status_code == 403
+    assert env["db"].query(Lead).count() == 5
+    assert env["db"].query(LeadStatusHistory).count() == 1
+
+
+def test_create_project_validation(env):
+    db = env["db"]
+    with pytest.raises(projects.HTTPException) as err:
+        projects.create_project(_project_body(
+            contact_number="12345", enquiry_date=date.today() + timedelta(days=1),
+            number_of_cars="3", product_name="Two Post Stack Parking",
+            quotation_value=Decimal("-1"), contact_person="x" * 501,
+            project_status="DONE", enquiry_number="x" * 65,
+        ), db, env["admin"])
+    detail = err.value.detail
+    assert err.value.status_code == 400
+    assert "Contact No." in detail
+    assert "Date Received" in detail
+    assert "No. of Cars" in detail
+    assert "Project Value" in detail
+    assert "Contact person" in detail
+    assert "Project status" in detail
+    assert "Enquiry number" in detail
+    assert db.query(Lead).count() == 5
+
+    # Duplicate phone and invalid product are also rejected.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.create_project(_project_body(
+            contact_number="9999999999", product_name="Hovercraft",
+        ), db, env["admin"])
+    assert "duplicate phone" in err.value.detail
+    assert "Product / Type" in err.value.detail
+
+    # Contact No. is required (no email field in Add Project).
+    with pytest.raises(projects.HTTPException) as err:
+        projects.create_project(_project_body(contact_number=""), db, env["admin"])
+    assert "Contact No." in err.value.detail
+    assert db.query(Lead).count() == 5
+
+
+def test_create_project_custom_enquiry_number(env):
+    db = env["db"]
+    out = projects.create_project(_project_body(enquiry_number=" ENQ-000900 "), db, env["admin"])
+    assert out["enquiry_number"] == "ENQ-000900"
+    assert db.query(EnquirySequence).first().last_number == 900
+
+    # Next project without a typed number continues above the custom one.
+    out2 = projects.create_project(_project_body(contact_number="9123456780"), db, env["admin"])
+    assert out2["enquiry_number"] == "ENQ-000901"
+
+    # Duplicate custom number (case-insensitive) is rejected.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.create_project(_project_body(
+            contact_number="9123456781", enquiry_number="enq-000900",
+        ), db, env["admin"])
+    assert err.value.status_code == 400
+    assert "already exists" in err.value.detail
+    assert db.query(Lead).count() == 7
+
+
+def test_create_project_minimal_and_missing_converted_status(env):
+    db = env["db"]
+    out = projects.create_project(_project_body(
+        contact_number="9123456780", company_name="", city="",
+        product_name="", number_of_cars="", quotation_value=None,
+        contact_person="", enquiry_date=None,
+    ), db, env["admin"])
+    assert out["project_status"] == "ONGOING"
+    assert out["quotation_value"] is None
+    assert db.get(Lead, UUID(out["id"])).sla_state == "COMPLETED"
+
+    st = db.query(LeadStatus).filter_by(name="Converted").first()
+    st.name = "Converted-Renamed"
+    db.commit()
+    with pytest.raises(projects.HTTPException) as err:
+        projects.create_project(_project_body(contact_number="9123456781"), db, env["admin"])
+    assert err.value.status_code == 400
+    assert "Converted" in err.value.detail
+
+
+def test_company_logo_upload_replace_delete_and_employee_visibility(env):
+    db = env["db"]
+    created = projects.create_project(_project_body(contact_number="9123456782"), db, env["admin"])
+    lid = UUID(created["id"])
+
+    # Uploaded project photos must never become the card logo, and the logo
+    # must stay out of the View files gallery.
+    photo = asyncio.run(projects.upload_project_file(
+        lid, FakeUpload("site.png", b"\x89PNG-photo", "image/png"), db, env["admin"],
+    ))
+    logo1 = asyncio.run(projects.upload_company_logo(
+        lid, FakeUpload("first-logo.png", b"\x89PNG-logo1", "image/png"), db, env["admin"],
+    ))
+    assert logo1["kind"] == "image" and logo1["media_type"] == "image/png"
+    first_path = Path(db.get(LeadDocument, UUID(logo1["id"])).stored_path)
+
+    admin_item = next(i for i in projects.list_projects(db=db, u=env["admin"])["items"] if i["id"] == created["id"])
+    assert admin_item["logo"]["id"] == logo1["id"]
+    assert [f["id"] for f in admin_item["files"]] == [photo["id"]]
+    assert admin_item["files_count"] == 1
+
+    # Admin-created converted project is visible to employees (view-only),
+    # including its company logo.
+    emp_item = next(i for i in projects.list_projects(db=db, u=env["emp1"])["items"] if i["id"] == created["id"])
+    assert emp_item["logo"]["id"] == logo1["id"]
+    resp = projects.get_project_file_content(lid, UUID(logo1["id"]), "", db, env["emp1"])
+    assert resp.media_type == "image/png"
+
+    # Replacing the logo deletes the previous row and file.
+    logo2 = asyncio.run(projects.upload_company_logo(
+        lid, FakeUpload("second-logo.jpg", b"\xff\xd8logo2", "image/jpeg"), db, env["admin"],
+    ))
+    second_path = Path(db.get(LeadDocument, UUID(logo2["id"])).stored_path)
+    assert not first_path.exists()
+    assert db.query(LeadDocument).filter_by(lead_id=lid, document_type=projects.PROJECT_LOGO_DOC_TYPE).count() == 1
+    item = next(i for i in projects.list_projects(db=db, u=env["admin"])["items"] if i["id"] == created["id"])
+    assert item["logo"]["id"] == logo2["id"]
+
+    out = projects.delete_company_logo(lid, db, env["admin"])
+    assert out == {"deleted": True}
+    assert not second_path.exists()
+    assert db.query(LeadDocument).filter_by(lead_id=lid, document_type=projects.PROJECT_LOGO_DOC_TYPE).count() == 0
+    with pytest.raises(projects.HTTPException) as err:
+        projects.delete_company_logo(lid, db, env["admin"])
+    assert err.value.status_code == 404
+
+
+def test_company_logo_admin_only_and_image_only(env):
+    db = env["db"]
+    lead = env["conv_emp2"]
+
+    with pytest.raises(projects.HTTPException) as err:
+        asyncio.run(projects.upload_company_logo(
+            lead.id, FakeUpload("logo.png", b"\x89PNG", "image/png"), db, env["emp2"],
+        ))
+    assert err.value.status_code == 403
+
+    for name, ctype in [("evil.exe", "application/octet-stream"), ("logo.svg", "image/svg+xml"), ("clip.mp3", "audio/mpeg")]:
+        with pytest.raises(projects.HTTPException) as err:
+            asyncio.run(projects.upload_company_logo(
+                lead.id, FakeUpload(name, b"x", ctype), db, env["admin"],
+            ))
+        assert err.value.status_code == 400
+
+    asyncio.run(projects.upload_company_logo(
+        lead.id, FakeUpload("logo.png", b"\x89PNG", "image/png"), db, env["admin"],
+    ))
+    with pytest.raises(projects.HTTPException) as err:
+        projects.delete_company_logo(lead.id, db, env["emp2"])
+    assert err.value.status_code == 403
+    assert db.query(LeadDocument).filter_by(lead_id=lead.id, document_type=projects.PROJECT_LOGO_DOC_TYPE).count() == 1
+
+
+def test_added_project_excluded_from_all_lead_views(env):
+    from app.api import dashboard, leads
+
+    db = env["db"]
+    created = projects.create_project(_project_body(contact_number="9123456783"), db, env["admin"])
+    pid = UUID(created["id"])
+    assert created["is_added_project"] is True
+    assert db.get(Lead, env["conv_emp2"].id).is_added_project is False
+
+    # Still visible in Project List for both roles.
+    assert created["id"] in _ids(projects.list_projects(db=db, u=env["admin"]))
+    assert created["id"] in _ids(projects.list_projects(db=db, u=env["emp1"]))
+
+    # Excluded from Leads, Employee Leads summary, dashboard counts and lead detail.
+    leads._LEAD_COUNT_CACHE.clear()
+    lead_items = leads.list_leads(db=db, u=env["admin"], light="1")["items"]
+    assert created["id"] not in {i["id"] for i in lead_items}
+    assert str(env["conv_emp2"].id) in {i["id"] for i in lead_items}
+    leads._EMPLOYEE_SUMMARY_CACHE.clear()
+    summary = leads.employee_summary(db=db, u=env["admin"])
+    assert summary["total"] == 4
+    matrix = dashboard._by_source_matrix(db)
+    assert sum(row.get("total", 0) for row in matrix.values()) == 4
+    with pytest.raises(projects.HTTPException) as err:
+        leads.get_lead(pid, db, env["admin"])
+    assert err.value.status_code == 404
+    with pytest.raises(projects.HTTPException) as err:
+        leads._owned_lead(db, pid, env["admin"])
+    assert err.value.status_code == 404
+
+
+def test_backfill_marks_legacy_added_projects(env):
+    import importlib.util
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    db = env["db"]
+    legacy = env["conv_emp2"]
+    db.add(LeadStatusHistory(
+        lead_id=legacy.id, new_status_id=legacy.status_id,
+        changed_by=env["admin"].id, reason="admin add converted project",
+    ))
+    db.commit()
+    assert db.get(Lead, legacy.id).is_added_project is False
+
+    path = Path(__file__).resolve().parents[1] / "alembic/versions/p5c6d7e8f9a0_backfill_added_project.py"
+    spec = importlib.util.spec_from_file_location("backfill_added_project", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ctx = MigrationContext.configure(db.connection())
+    with Operations.context(ctx):
+        module.upgrade()
+    db.expire_all()
+    assert db.get(Lead, legacy.id).is_added_project is True
+    assert db.get(Lead, env["conv_emp1_completed"].id).is_added_project is False
+
+
+def test_employee_can_view_other_employees_converted_lead_read_only(env):
+    from app.api import leads
+
+    db = env["db"]
+    # Employee viewing Project List can open a CRM-converted lead owned by
+    # another employee as a read-only detail (Image 2, not "Not assigned").
+    detail = leads.get_lead(env["conv_emp2"].id, db, env["emp1"])
+    assert detail["enquiry_number"] == "ENQ-C2"
+    # But mutations stay locked.
+    with pytest.raises(projects.HTTPException) as err:
+        leads._owned_lead(db, env["conv_emp2"].id, env["emp1"])
+    assert err.value.status_code == 403
+    # Non-converted leads assigned to someone else are still inaccessible.
+    with pytest.raises(projects.HTTPException) as err:
+        leads.get_lead(env["follow_emp1"].id, db, env["emp2"])
+    assert err.value.status_code == 403
+    # Admin-added projects never open a lead detail.
+    created = projects.create_project(_project_body(contact_number="9123456788"), db, env["admin"])
+    with pytest.raises(projects.HTTPException) as err:
+        leads.get_lead(UUID(created["id"]), db, env["emp1"])
+    assert err.value.status_code == 404
+
+

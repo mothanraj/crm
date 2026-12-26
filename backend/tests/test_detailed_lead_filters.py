@@ -81,8 +81,8 @@ def test_payload_without_lead_filters_only_scopes_by_date():
     db = _mock_db()
     payload = _detailed_leads_payload(db, date(2026, 1, 1), date(2026, 1, 31), None, None, "month")
     chain = _query_chain(db)
-    # is_active + enquiry_date >= start + enquiry_date <= end
-    assert len(chain.filter.call_args[0]) == 3
+    # is_active + not added project + enquiry_date >= start + enquiry_date <= end
+    assert len(chain.filter.call_args[0]) == 4
     assert payload["filters"] == {}
     assert payload["count"] == 0
     assert "enquiry_date" in str(chain.filter.return_value.order_by.call_args[0][0])
@@ -105,8 +105,8 @@ def test_payload_applies_every_lead_filter_and_labels_them():
         db, date(2026, 1, 1), date(2026, 1, 31), None, None, "month", lead_filters,
     )
     chain = _query_chain(db)
-    # is_active + 2 dates + search + status + source + employee + category + sla + starred
-    assert len(chain.filter.call_args[0]) == 10
+    # is_active + not added project + 2 dates + search + status + source + employee + category + sla + starred
+    assert len(chain.filter.call_args[0]) == 11
     assert "lead_value" in str(chain.filter.return_value.order_by.call_args[0][0])
     assert payload["filters"] == {
         "search": "ravi",
@@ -125,7 +125,7 @@ def test_not_interested_sla_filters_by_status_names():
     _detailed_leads_payload(db, None, None, None, None, "month", {"sla": "NOT_INTERESTED"})
     chain = _query_chain(db)
     criteria = chain.filter.call_args[0]
-    assert len(criteria) == 2  # is_active + Not Interested statuses
+    assert len(criteria) == 3  # is_active + not added project + Not Interested statuses
     sql = str(criteria[-1].compile(compile_kwargs={"literal_binds": True}))
     assert "Not Interested" in sql and "Not Interested/Spam" in sql
 

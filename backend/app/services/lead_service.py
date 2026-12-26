@@ -12,6 +12,10 @@ from app.models import (
 
 DIRECT_CALL_SOURCE = "Direct Call"
 
+# Admin-added projects live only in Project List; exclude them from every
+# lead-based query (Leads, dashboards, reports, exports, SLA sweeps).
+NOT_ADDED_PROJECT = Lead.is_added_project.is_(False)
+
 
 def is_direct_call_name(name: str | None) -> bool:
     return (name or "").strip().lower() == DIRECT_CALL_SOURCE.lower()
@@ -193,7 +197,7 @@ def _open_workload_map(db: Session) -> dict:
     rows = (
         db.query(Lead.primary_employee_id, func.count(Lead.id))
         .filter(
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             Lead.first_contact_at.is_(None),
             Lead.primary_employee_id.isnot(None),
         )
@@ -209,7 +213,7 @@ def open_workload(db: Session, user_id) -> int:
         db.query(Lead)
         .filter(
             Lead.primary_employee_id == user_id,
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             Lead.first_contact_at.is_(None),
         )
         .count()
@@ -309,7 +313,7 @@ def assign_pending_leads(db: Session, by: User | None = None) -> int:
         pending = (
             db.query(Lead)
             .filter(
-                Lead.is_active.is_(True),
+                Lead.is_active.is_(True), NOT_ADDED_PROJECT,
                 Lead.primary_employee_id.is_(None),
             )
             .order_by(Lead.created_at.asc())

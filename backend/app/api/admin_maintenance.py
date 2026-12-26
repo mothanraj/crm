@@ -18,7 +18,7 @@ from app.core.deps import admin_only
 from app.db.session import get_db
 from app.models import Lead, LeadAssignment, LeadSource, Quotation, Role, User
 from app.services import email_service
-from app.services.lead_service import enquiry_sequence_info, reset_enquiry_sequence
+from app.services.lead_service import NOT_ADDED_PROJECT, enquiry_sequence_info, reset_enquiry_sequence
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ def _quotation_is_issued(quote: Quotation) -> bool:
 
 def _diagnose(db: Session) -> dict:
     now = datetime.now(timezone.utc)
-    base = db.query(Lead).filter(Lead.is_active.is_(True))
+    base = db.query(Lead).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
     return {
         "now_utc": now.isoformat(),
         "overdue_digest_hour_ist": int(settings.OVERDUE_DIGEST_HOUR),
@@ -164,7 +164,7 @@ def digest_run(
 ):
     now = datetime.now(timezone.utc)
     q = db.query(Lead).filter(
-        Lead.is_active.is_(True),
+        Lead.is_active.is_(True), NOT_ADDED_PROJECT,
         Lead.sla_state == "OVERDUE",
         Lead.primary_employee_id.isnot(None),
     )

@@ -1,10 +1,41 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, apiErrorMessage } from '../services/api';
 import { EmptyState, KpiCard, fmtDMY, Modal, PageHeader, Spinner, moneyCell } from '../components/ui';
+import {
+  PRODUCTS, isValidPhone, splitApiErrors, todayLocalISO, validateCars,
+} from '../components/leadFormShared';
 
 const SIZE = 20;
 const ACCEPT = 'image/*,audio/*,.pdf,.xlsx';
+
+type AddProjectForm = {
+  enquiry_number: string;
+  enquiry_date: string;
+  customer_name: string;
+  company_name: string;
+  contact_number: string;
+  city: string;
+  number_of_cars: string;
+  product_name: string;
+  quotation_value: string;
+  project_status: 'ONGOING' | 'COMPLETED';
+  contact_person: string;
+};
+
+const emptyAddForm = (): AddProjectForm => ({
+  enquiry_number: '',
+  enquiry_date: todayLocalISO(),
+  customer_name: '',
+  company_name: '',
+  contact_number: '',
+  city: '',
+  number_of_cars: '',
+  product_name: '',
+  quotation_value: '',
+  project_status: 'ONGOING',
+  contact_person: '',
+});
 
 function fmtSize(bytes: any): string {
   const n = Number(bytes || 0);
@@ -51,24 +82,100 @@ function StatusPill({ completed, className = '' }: { completed: boolean; classNa
   );
 }
 
-/** Card header: first uploaded image as cover, else a branded gradient with
- *  customer initials. Enquiry chip + status pill overlay the cover. */
-function ProjectCover({ project }: { project: any }) {
-  const cover = (project.files || []).find((f: any) => f.kind === 'image');
-  const { url } = useProjectFileUrl(project.id, cover?.id || null);
+/** Card header: always the branded gradient with a circle showing the company
+ *  logo (admin-uploadable) or customer initials. Uploaded project photos are
+ *  never used as the card cover; they remain in the View files dialog. */
+function ProjectCover({ project, isAdmin, onLogoChanged }: {
+  project: any;
+  isAdmin: boolean;
+  onLogoChanged: () => void;
+}) {
+  const { url: logoUrl } = useProjectFileUrl(project.id, project.logo?.id || null);
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [logoError, setLogoError] = useState('');
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
   const completed = (project.project_status || 'ONGOING') === 'COMPLETED';
   const initials = String(project.customer_name || project.company_name || '?')
     .trim().split(/\s+/).map((w: string) => w[0]).slice(0, 2).join('').toUpperCase() || '?';
+
+  const onPickLogo = async (picked: FileList | null) => {
+    const file = picked?.[0];
+    if (!file || !isAdmin) return;
+    setLogoBusy(true);
+    setLogoError('');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      await api.post(`/projects/${project.id}/logo`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000,
+      });
+      onLogoChanged();
+    } catch (e: any) {
+      setLogoError(apiErrorMessage(e, 'Could not upload company logo.'));
+    } finally {
+      setLogoBusy(false);
+      if (logoInputRef.current) logoInputRef.current.value = '';
+    }
+  };
+
+  const removeLogo = async () => {
+    setLogoBusy(true);
+    setLogoError('');
+    try {
+      await api.delete(`/projects/${project.id}/logo`);
+      onLogoChanged();
+    } catch (e: any) {
+      setLogoError(apiErrorMessage(e, 'Could not remove company logo.'));
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
   return (
     <div className="relative h-40 shrink-0 overflow-hidden bg-gradient-to-br from-[#0e7490] via-graphite-700 to-graphite-900">
-      {url ? (
-        <img src={url} alt={`${project.customer_name || 'Project'} photo`} className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 group-hover:scale-[1.03]" />
-      ) : (
-        <div className="flex h-full flex-col items-center justify-center text-white">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white/15 text-2xl font-bold ring-2 ring-white/30">{initials}</div>
-          {project.company_name && <div className="mt-2 max-w-[80%] truncate text-xs uppercase tracking-widest text-white/70">{project.company_name}</div>}
+      <div className="flex h-full flex-col items-center justify-center text-white">
+        <div className="relative">
+          <input
+            ref={logoInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => void onPickLogo(e.target.files)}
+          />
+          <button
+            type="button"
+            disabled={logoBusy || !isAdmin}
+            onClick={() => isAdmin && logoInputRef.current?.click()}
+            title={isAdmin ? 'Click to upload company logo' : undefined}
+            aria-label={isAdmin ? 'Upload company logo' : undefined}
+            className={`flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-white/15 text-2xl font-bold ring-2 ring-white/30 ${isAdmin ? 'cursor-pointer hover:ring-white/70 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/80' : ''}`}
+          >
+            {logoUrl ? (
+              <img src={logoUrl} alt={`${project.company_name || project.customer_name || 'Company'} logo`} className="h-full w-full bg-white object-contain" />
+            ) : (
+              initials
+            )}
+          </button>
+          {isAdmin && (
+            <span className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-white text-xs text-[#1e3a5f] shadow ring-1 ring-black/10" aria-hidden="true">
+              {logoBusy ? '…' : '📷'}
+            </span>
+          )}
+          {isAdmin && logoUrl && !logoBusy && (
+            <button
+              type="button"
+              onClick={() => void removeLogo()}
+              title="Remove company logo"
+              aria-label="Remove company logo"
+              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-600 text-xs font-bold text-white shadow hover:bg-red-500"
+            >
+              ×
+            </button>
+          )}
         </div>
-      )}
+        {project.company_name && <div className="mt-2 max-w-[80%] truncate text-xs uppercase tracking-widest text-white/70">{project.company_name}</div>}
+        {logoError && <div className="mt-1 max-w-[85%] truncate text-[11px] text-red-200" title={logoError}>{logoError}</div>}
+      </div>
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/35 to-transparent" />
       <span className="absolute left-3 top-3 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">{project.enquiry_number}</span>
       <StatusPill completed={completed} className="absolute right-3 top-3" />
@@ -199,6 +306,17 @@ export function ProjectList() {
   const [uploading, setUploading] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Admin-only "Add Project" dialog (creates a lead directly in Converted status).
+  const [addOpen, setAddOpen] = useState(false);
+  const [addForm, setAddForm] = useState<AddProjectForm>(emptyAddForm);
+  const [addSaving, setAddSaving] = useState(false);
+  const [addErrors, setAddErrors] = useState<string[]>([]);
+  const [addFiles, setAddFiles] = useState<File[]>([]);
+  const addFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [addSuccess, setAddSuccess] = useState<{
+    enquiry_number: string; customer_name: string; fileError?: string;
+  } | null>(null);
+
   useEffect(() => {
     const ctrl = new AbortController();
     const t = setTimeout(() => {
@@ -314,6 +432,118 @@ export function ProjectList() {
     }
   };
 
+  const setAdd = (key: keyof AddProjectForm, value: string) => {
+    setAddForm((f) => ({ ...f, [key]: value }));
+  };
+
+  const collectAddErrors = (f: AddProjectForm): string[] => {
+    const errors: string[] = [];
+    const phone = f.contact_number.trim();
+    const enq = f.enquiry_number.trim();
+    const today = todayLocalISO();
+
+    if (f.enquiry_date && f.enquiry_date > today) {
+      errors.push('You have entered wrong Date Received — future dates are not allowed');
+    }
+    if (!phone) {
+      errors.push('Enter a valid 10-digit Contact No.');
+    } else if (!isValidPhone(phone)) {
+      errors.push('You have entered wrong Contact No. — 10-digit Indian mobile starting with 6–9');
+    }
+    if (enq.length > 64) {
+      errors.push('Enquiry number is too long (max 64 characters)');
+    }
+    if (f.product_name && !(PRODUCTS as readonly string[]).includes(f.product_name)) {
+      errors.push('You have entered wrong Product / Type');
+    }
+    const carErr = validateCars(f.number_of_cars, f.product_name);
+    if (carErr) errors.push(carErr);
+    const val = f.quotation_value.trim();
+    if (val && (!/^\d+$/.test(val) || !Number.isSafeInteger(Number(val)))) {
+      errors.push('Project Value must be a whole number ₹0 or more (no decimals)');
+    }
+    if (f.contact_person.trim().length > 500) {
+      errors.push('Contact person text is too long (max 500 characters)');
+    }
+    if (!['ONGOING', 'COMPLETED'].includes(f.project_status)) {
+      errors.push('Project status must be ONGOING or COMPLETED');
+    }
+    return errors;
+  };
+
+  const resetAddForm = () => {
+    setAddForm(emptyAddForm());
+    setAddErrors([]);
+    setAddFiles([]);
+    if (addFileInputRef.current) addFileInputRef.current.value = '';
+  };
+
+  const closeAdd = () => {
+    if (addSaving) return;
+    setAddOpen(false);
+    resetAddForm();
+  };
+
+  const submitAdd = async (e: FormEvent) => {
+    e.preventDefault();
+    const errors = collectAddErrors(addForm);
+    if (errors.length) {
+      setAddErrors(errors);
+      return;
+    }
+    setAddSaving(true);
+    setAddErrors([]);
+    try {
+      const payload: Record<string, any> = {
+        enquiry_number: addForm.enquiry_number.trim(),
+        enquiry_date: addForm.enquiry_date || null,
+        customer_name: addForm.customer_name.trim(),
+        company_name: addForm.company_name.trim(),
+        contact_number: addForm.contact_number.trim(),
+        city: addForm.city.trim(),
+        number_of_cars: addForm.number_of_cars.trim(),
+        product_name: addForm.product_name,
+        quotation_value: addForm.quotation_value.trim() === '' ? null : Number(addForm.quotation_value.trim()),
+        project_status: addForm.project_status,
+        contact_person: addForm.contact_person.trim(),
+      };
+      const { data } = await api.post('/projects', payload);
+      let fileError = '';
+      for (let i = 0; i < addFiles.length; i += 1) {
+        const picked = addFiles[i];
+        const fd = new FormData();
+        fd.append('file', picked);
+        try {
+          await api.post(`/projects/${data.id}/files`, fd, {
+            headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000,
+          });
+        } catch {
+          fileError = `Project created, but ${picked.name} could not be uploaded. You can retry from Project files.`;
+        }
+      }
+      setAddSuccess({
+        enquiry_number: String(data.enquiry_number || ''),
+        customer_name: String(data.customer_name || addForm.customer_name || ''),
+        fileError,
+      });
+      setAddOpen(false);
+      resetAddForm();
+      setRefreshKey((k) => k + 1);
+    } catch (err: any) {
+      setAddErrors(splitApiErrors(err?.response?.data?.detail, 'Could not add project.'));
+    } finally {
+      setAddSaving(false);
+    }
+  };
+
+  const addField = (label: string, children: ReactNode, hint?: string) => (
+    <label className="block min-w-0">
+      <span className="text-xs font-semibold text-graphite-600 uppercase tracking-wide">{label}</span>
+      <div className="mt-1">{children}</div>
+      {hint && <div className="text-[11px] text-graphite-400 mt-1">{hint}</div>}
+    </label>
+  );
+
   const pages = Math.max(1, Math.ceil(total / SIZE));
 
   return (
@@ -323,7 +553,28 @@ export function ProjectList() {
         subtitle={isAdmin
           ? 'Converted leads showcased as projects. Track OnGoing / Completed and attach project photos and audio.'
           : 'All converted leads as projects (view only). Photos and audio uploaded by the admin appear here.'}
+        actions={isAdmin ? (
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => { setAddErrors([]); setAddOpen(true); }}
+          >
+            + Add Project
+          </button>
+        ) : undefined}
       />
+
+      {addSuccess && (
+        <div className="mb-4 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="text-sm text-emerald-900">
+            <span className="font-semibold">Project added</span> · Enquiry {addSuccess.enquiry_number} · {addSuccess.customer_name}
+            {addSuccess.fileError && <div className="text-xs text-amber-800 mt-1">{addSuccess.fileError}</div>}
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className="text-sm text-emerald-800 hover:underline" onClick={() => setAddSuccess(null)}>Dismiss</button>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 mb-5">
         {([
@@ -416,7 +667,7 @@ export function ProjectList() {
             const cars = p.quantity_num ?? (p.quantity_raw || '—');
             return (
               <article key={p.id} className="card group flex flex-col overflow-hidden rounded-2xl transition-shadow hover:shadow-lg">
-                <ProjectCover project={p} />
+                <ProjectCover project={p} isAdmin={isAdmin} onLogoChanged={() => setRefreshKey((k) => k + 1)} />
                 <div className="flex flex-1 flex-col p-4 sm:p-5">
                   <h3 className="break-words text-base font-bold text-graphite-900">{p.customer_name || '—'}</h3>
                   {p.company_name && <p className="break-words text-sm text-graphite-600">{p.company_name}</p>}
@@ -454,7 +705,13 @@ export function ProjectList() {
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-graphite-500">Project Value</div>
                       <div className="text-xl font-bold tabular-nums text-graphite-900">₹{moneyCell(p.quotation_value)}</div>
                     </div>
-                    <Link to={`/leads/${p.id}`} className="shrink-0 text-sm font-medium text-brand-700 hover:underline">View lead →</Link>
+                    {p.is_added_project ? (
+                      <span className="shrink-0 rounded-full bg-graphite-100 px-3 py-1 text-xs font-semibold text-graphite-600" title="Added directly as a project — not in Leads">
+                        Added project
+                      </span>
+                    ) : (
+                      <Link to={`/leads/${p.id}`} className="shrink-0 text-sm font-medium text-brand-700 hover:underline">View lead →</Link>
+                    )}
                   </div>
 
                   <div className="mt-4 rounded-xl border border-graphite-200 bg-graphite-50/60 p-3">
@@ -584,6 +841,137 @@ export function ProjectList() {
             )}
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={addOpen}
+        onClose={closeAdd}
+        title="Add Project"
+        size="xl"
+        busy={addSaving}
+        closeOnBackdrop={!addSaving}
+      >
+        <form onSubmit={(e) => void submitAdd(e)} className="space-y-4" noValidate>
+          <p className="text-sm text-graphite-600">
+            Create a converted project directly. Leave Enq no blank to auto-assign; the project appears in this list right away.
+          </p>
+
+          {addErrors.length > 0 && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
+              <p className="font-semibold mb-1">You have entered wrong details</p>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {addErrors.map((msg, i) => <li key={`${i}-${msg}`}>{msg}</li>)}
+              </ul>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {addField('Enq no (optional)', (
+              <input
+                className="input w-full"
+                placeholder="Leave blank to auto-assign"
+                value={addForm.enquiry_number}
+                onChange={(e) => setAdd('enquiry_number', e.target.value)}
+              />
+            ), 'Type an enquiry number or leave blank to auto-assign')}
+            {addField('Date Received', (
+              <input type="date" className="input w-full" value={addForm.enquiry_date} max={todayLocalISO()} onChange={(e) => setAdd('enquiry_date', e.target.value)} />
+            ), 'Future dates are not allowed')}
+            {addField('Full Name', (
+              <input className="input w-full" value={addForm.customer_name} onChange={(e) => setAdd('customer_name', e.target.value)} />
+            ))}
+            {addField('Company / Organisation', (
+              <input className="input w-full" value={addForm.company_name} onChange={(e) => setAdd('company_name', e.target.value)} />
+            ))}
+            {addField('Contact No.', (
+              <input className="input w-full" inputMode="tel" value={addForm.contact_number} onChange={(e) => setAdd('contact_number', e.target.value)} />
+            ))}
+            {addField('City', (
+              <input className="input w-full" value={addForm.city} onChange={(e) => setAdd('city', e.target.value)} />
+            ))}
+            {addField('No. of Cars', (
+              <>
+                <input
+                  className="input w-full"
+                  inputMode="numeric"
+                  value={addForm.number_of_cars}
+                  onChange={(e) => setAdd('number_of_cars', e.target.value.replace(/\D/g, ''))}
+                />
+                {addForm.product_name && validateCars(addForm.number_of_cars, addForm.product_name) && (
+                  <p className="text-red-600 text-xs mt-1">{validateCars(addForm.number_of_cars, addForm.product_name)}</p>
+                )}
+              </>
+            ))}
+            {addField('Product / Type', (
+              <select className="input w-full" value={addForm.product_name} onChange={(e) => setAdd('product_name', e.target.value)}>
+                <option value="">Select product</option>
+                {PRODUCTS.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            ))}
+            {addField('Project Value (₹)', (
+              <input
+                className="input w-full"
+                inputMode="numeric"
+                placeholder="e.g. 2500000"
+                value={addForm.quotation_value}
+                onChange={(e) => setAdd('quotation_value', e.target.value.replace(/\D/g, ''))}
+              />
+            ))}
+            {addField('Project Status', (
+              <select className="input w-full" value={addForm.project_status} onChange={(e) => setAdd('project_status', e.target.value)}>
+                <option value="ONGOING">OnGoing</option>
+                <option value="COMPLETED">Completed</option>
+              </select>
+            ))}
+            {addField('Contact Person', (
+              <textarea
+                className="input w-full !py-2 text-sm"
+                rows={2}
+                placeholder="Name, phone or email (one per line)…"
+                value={addForm.contact_person}
+                onChange={(e) => setAdd('contact_person', e.target.value)}
+              />
+            ))}
+            {addField('Project Photos / Audio (optional)', (
+              <div>
+                <input
+                  ref={addFileInputRef}
+                  type="file"
+                  multiple
+                  accept={ACCEPT}
+                  className="hidden"
+                  onChange={(e) => setAddFiles(Array.from(e.target.files || []))}
+                />
+                <button
+                  type="button"
+                  className="btn-secondary !py-2 w-full"
+                  onClick={() => addFileInputRef.current?.click()}
+                >
+                  {addFiles.length ? `${addFiles.length} file${addFiles.length === 1 ? '' : 's'} selected` : '⬆ Choose files'}
+                </button>
+                {addFiles.length > 0 && (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {addFiles.map((f, i) => (
+                      <span key={`${i}-${f.name}`} className="rounded bg-graphite-100 px-2 py-0.5 text-[11px] text-graphite-700">
+                        {f.name}
+                        <button type="button" className="ml-1 text-red-600" aria-label={`Remove ${f.name}`} onClick={() => setAddFiles((cur) => cur.filter((_, j) => j !== i))}>×</button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2 pt-2">
+            <button type="submit" className="btn-primary" disabled={addSaving}>
+              {addSaving ? 'Adding project…' : 'Add Project'}
+            </button>
+            <button type="button" className="btn-secondary" disabled={addSaving} onClick={closeAdd}>
+              Cancel
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

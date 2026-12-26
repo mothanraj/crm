@@ -12,9 +12,12 @@ and enforced here from the JWT role, not from anything the client sends.
 import logging
 import mimetypes
 import os
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -22,12 +25,18 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.api.importer import _norm_product
+from app.api.leads import _validate_form_cars
 from app.core.config import settings
 from app.core.deps import admin_only, current_user
 from app.db.session import get_db
 from app.models import (
-    Lead, LeadDocument, LeadSource, LeadStatus, LeadStatusHistory, Product, User,
+    EnquirySequence, Lead, LeadDocument, LeadSource, LeadStatus, LeadStatusHistory, Product, User,
 )
+from app.services import live
+from app.services.lead_service import next_enquiry_number, parse_enquiry_suffix, stop_followup_sla
+from app.services.normalize import is_valid_phone, norm_phone
+from app.services.pricing import apply_pricing_to_lead, round_money
 from app.utils.storage import get_storage
 
 log = logging.getLogger(__name__)
@@ -37,6 +46,8 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 STATUS_CONVERTED = "Converted"
 PROJECT_STATUSES = ("ONGOING", "COMPLETED")
 PROJECT_DOC_TYPE = "ProjectMedia"
+PROJECT_LOGO_DOC_TYPE = "CompanyLogo"
+LOGO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 _MEDIA_OVERRIDES = {
     ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
@@ -210,6 +221,7 @@ def list_projects(
     lead_ids = [r.id for r in rows]
     converted_at: dict = {}
     files_by_lead: dict = {lid: [] for lid in lead_ids}
+    logos_by_lead: dict = {}
     if lead_ids:
         if converted_id is not None:
             hist = (
@@ -229,42 +241,197 @@ def list_projects(
         )
         for d in docs:
             files_by_lead.setdefault(d.lead_id, []).append(_doc_dict(d))
+        logo_docs = (
+            db.query(LeadDocument)
+            .filter(LeadDocument.lead_id.in_(lead_ids),
+                    LeadDocument.document_type == PROJECT_LOGO_DOC_TYPE)
+            .order_by(LeadDocument.uploaded_at.desc(), LeadDocument.id.desc())
+            .all()
+        )
+        for d in logo_docs:
+            logos_by_lead.setdefault(d.lead_id, _doc_dict(d))
 
-    items = []
-    for r in rows:
-        files = files_by_lead.get(r.id, [])
-        items.append({
-            "id": str(r.id),
-            "enquiry_number": r.enquiry_number,
-            "enquiry_date": str(r.enquiry_date) if r.enquiry_date else None,
-            "customer_name": r.customer_name,
-            "company_name": r.company_name,
-            "location": r.location or "",
-            "city": r.city or "",
-            "contact_number": r.contact_number,
-            "alternate_contact": r.alternate_contact or "",
-            "email": r.email,
-            "product_id": str(r.product_id) if r.product_id else None,
-            "product_name": products.get(r.product_id, "") or r.product_raw or "",
-            "product_raw": r.product_raw or "",
-            "quantity_raw": r.quantity_raw,
-            "quantity_num": float(r.quantity_num) if r.quantity_num is not None else None,
-            "source_id": str(r.source_id) if r.source_id else None,
-            "source_name": sources.get(r.source_id, ""),
-            "lead_value": _money_str(r.lead_value),
-            "quotation_value": _money_str(r.quotation_value),
-            "status_id": str(r.status_id),
-            "project_status": getattr(r, "project_status", None) or "ONGOING",
-            "contact_person": getattr(r, "contact_person", "") or "",
-            "primary_employee_id": str(r.primary_employee_id) if r.primary_employee_id else None,
-            "primary_employee_name": employees.get(r.primary_employee_id, ""),
-            "converted_at": (converted_at.get(r.id) or r.updated_at).isoformat()
-            if (converted_at.get(r.id) or r.updated_at) else None,
-            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
-            "files": files,
-            "files_count": len(files),
-        })
+    items = [
+        _project_dict(
+            r, products, sources, employees,
+            converted_at.get(r.id) or r.updated_at, files_by_lead.get(r.id, []),
+            logos_by_lead.get(r.id),
+        )
+        for r in rows
+    ]
     return {"total": total, "summary": summary, "items": items}
+
+
+def _project_dict(r: Lead, products: dict, sources: dict, employees: dict, converted_at=None, files=None, logo=None):
+    files = files or []
+    at = converted_at or r.updated_at
+    return {
+        "id": str(r.id),
+        "enquiry_number": r.enquiry_number,
+        "enquiry_date": str(r.enquiry_date) if r.enquiry_date else None,
+        "customer_name": r.customer_name,
+        "company_name": r.company_name,
+        "location": r.location or "",
+        "city": r.city or "",
+        "contact_number": r.contact_number,
+        "alternate_contact": r.alternate_contact or "",
+        "email": r.email,
+        "product_id": str(r.product_id) if r.product_id else None,
+        "product_name": products.get(r.product_id, "") or r.product_raw or "",
+        "product_raw": r.product_raw or "",
+        "quantity_raw": r.quantity_raw,
+        "quantity_num": float(r.quantity_num) if r.quantity_num is not None else None,
+        "source_id": str(r.source_id) if r.source_id else None,
+        "source_name": sources.get(r.source_id, ""),
+        "lead_value": _money_str(r.lead_value),
+        "quotation_value": _money_str(r.quotation_value),
+        "status_id": str(r.status_id),
+        "project_status": getattr(r, "project_status", None) or "ONGOING",
+        "is_added_project": bool(getattr(r, "is_added_project", False)),
+        "contact_person": getattr(r, "contact_person", "") or "",
+        "primary_employee_id": str(r.primary_employee_id) if r.primary_employee_id else None,
+        "primary_employee_name": employees.get(r.primary_employee_id, ""),
+        "converted_at": at.isoformat() if at else None,
+        "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        "files": files,
+        "files_count": len(files),
+        "logo": logo,
+    }
+
+
+class ProjectCreate(BaseModel):
+    """Admin-only converted project creation (Add Project dialog fields)."""
+    enquiry_number: str = ""
+    enquiry_date: date | None = None
+    customer_name: str = ""
+    company_name: str = ""
+    contact_number: str = ""
+    city: str = ""
+    product_id: UUID | None = None
+    product_name: str = ""
+    quantity_raw: str = ""
+    number_of_cars: str | None = None
+    quotation_value: Decimal | None = None
+    project_status: str = "ONGOING"
+    contact_person: str = ""
+
+
+@router.post("")
+def create_project(
+    body: ProjectCreate,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Create a lead directly in Converted status so it appears in Project List.
+
+    Enquiry number is optional: when supplied by the admin it is used as typed
+    (and kept unique); when blank the system allocates the next ENQ number.
+    """
+    _require_admin(u)
+    converted_id = _converted_status_id(db)
+    if converted_id is None:
+        raise HTTPException(400, "Converted status missing — run seed")
+
+    phone = (body.contact_number or "").strip()
+    custom_enquiry = (body.enquiry_number or "").strip()
+    product_name = (body.product_name or "").strip()
+    cars_raw = body.number_of_cars if body.number_of_cars is not None else body.quantity_raw
+    project_status = (body.project_status or "").strip().upper()
+
+    errors: list[str] = []
+    if not phone:
+        errors.append("Enter a valid 10-digit Contact No.")
+    elif not is_valid_phone(phone):
+        errors.append("You have entered wrong Contact No. — 10-digit Indian mobile starting with 6–9")
+    if body.enquiry_date and body.enquiry_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
+        errors.append("You have entered wrong Date Received — future dates are not allowed")
+
+    cars, car_err = _validate_form_cars(cars_raw, product_name)
+    if car_err:
+        errors.append(car_err)
+
+    prod = None
+    if body.product_id or product_name:
+        prod = db.get(Product, body.product_id) if body.product_id else _norm_product(db, product_name)
+        if not prod:
+            errors.append("You have entered wrong Product / Type")
+
+    phone_n = norm_phone(phone) if phone and is_valid_phone(phone) else ""
+    if phone_n and db.query(Lead).filter_by(contact_number_norm=phone_n).first():
+        errors.append("You have entered wrong Contact No. — duplicate phone already exists")
+
+    if custom_enquiry:
+        if len(custom_enquiry) > 64:
+            errors.append("Enquiry number is too long (max 64 characters)")
+        elif db.query(Lead.id).filter(func.lower(Lead.enquiry_number) == custom_enquiry.lower()).first():
+            errors.append("You have entered wrong Enquiry no — already exists")
+
+    if project_status not in PROJECT_STATUSES:
+        errors.append("Project status must be ONGOING or COMPLETED")
+    contact_person = (body.contact_person or "").strip()
+    if len(contact_person) > 500:
+        errors.append("Contact person text is too long (max 500 characters)")
+
+    quotation_value = None
+    if body.quotation_value is not None:
+        quotation_value = round_money(body.quotation_value)
+        if quotation_value is None or quotation_value < 0:
+            errors.append("Project Value must be a whole number ₹0 or more (no decimals)")
+
+    if errors:
+        raise HTTPException(400, " · ".join(errors))
+
+    if custom_enquiry:
+        enquiry_number = custom_enquiry
+        suffix = parse_enquiry_suffix(custom_enquiry)
+        if suffix is not None and suffix > 0:
+            seq = db.query(EnquirySequence).with_for_update().first()
+            if not seq:
+                seq = EnquirySequence(last_number=0)
+                db.add(seq)
+                db.flush()
+            if suffix > int(seq.last_number or 0):
+                seq.last_number = suffix
+                db.flush()
+    else:
+        enquiry_number = next_enquiry_number(db)
+
+    lead = Lead(
+        enquiry_number=enquiry_number,
+        legacy_enquiry_no=None,
+        enquiry_date=body.enquiry_date or date.today(),
+        customer_name=(body.customer_name or "").strip(),
+        company_name=(body.company_name or "").strip(),
+        contact_number=phone,
+        contact_number_norm=phone_n,
+        city=(body.city or "").strip(),
+        product_raw=prod.name if prod else product_name,
+        quantity_raw=str(cars) if cars is not None else "",
+        quantity_num=cars,
+        quotation_value=quotation_value,
+        product_id=prod.id if prod else None,
+        status_id=converted_id,
+        project_status=project_status,
+        is_added_project=True,
+        contact_person=contact_person,
+        created_by=u.id,
+    )
+    stop_followup_sla(lead)
+    apply_pricing_to_lead(lead, product=prod)
+    db.add(lead)
+    db.flush()
+    db.add(LeadStatusHistory(
+        lead_id=lead.id, old_status_id=None, new_status_id=converted_id,
+        changed_by=u.id, reason="admin add converted project",
+    ))
+    db.commit()
+    live.bump()
+    db.refresh(lead)
+    return _project_dict(
+        lead,
+        {prod.id: prod.name} if prod else {},
+        {},
+        {},
+    )
 
 
 class ProjectStatusIn(BaseModel):
@@ -347,6 +514,85 @@ async def upload_project_file(
     return _doc_dict(doc)
 
 
+def _delete_stored_path(stored_path: str | None) -> None:
+    root = Path(settings.STORAGE_DIR).resolve()
+    path = Path(stored_path or "").resolve()
+    if path.is_relative_to(root):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.exception("Could not delete project file %s", stored_path)
+
+
+def _logo_doc(db: Session, lead_id: UUID) -> LeadDocument | None:
+    return (
+        db.query(LeadDocument)
+        .filter_by(lead_id=lead_id, document_type=PROJECT_LOGO_DOC_TYPE)
+        .order_by(LeadDocument.uploaded_at.desc(), LeadDocument.id.desc())
+        .first()
+    )
+
+
+@router.post("/{lid}/logo")
+async def upload_company_logo(
+    lid: UUID, file: UploadFile = File(...),
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Upload or replace the company logo shown in the project card's circle."""
+    _require_admin(u)
+    lead = _project_for_user(db, lid, u)
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in LOGO_EXTS or (file.content_type and not (file.content_type or "").startswith("image/")):
+        raise HTTPException(400, "Company logo must be a JPG, PNG, WEBP or GIF image")
+    max_bytes = max(1, settings.PROJECT_MAX_UPLOAD_MB) * 1024 * 1024
+    try:
+        path, size = await get_storage().save_stream(str(lid), file.filename, file, max_bytes)
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(413 if "too large" in msg.lower() else 400, msg)
+
+    previous = (
+        db.query(LeadDocument)
+        .filter_by(lead_id=lead.id, document_type=PROJECT_LOGO_DOC_TYPE)
+        .all()
+    )
+    for old in previous:
+        old_path = old.stored_path
+        db.delete(old)
+        _delete_stored_path(old_path)
+    doc = LeadDocument(
+        lead_id=lead.id, file_name=file.filename or "logo", stored_path=path,
+        content_type=file.content_type or "", size_bytes=size,
+        document_type=PROJECT_LOGO_DOC_TYPE, uploaded_by=u.id,
+    )
+    db.add(doc)
+    db.commit()
+    db.refresh(doc)
+    return _doc_dict(doc)
+
+
+@router.delete("/{lid}/logo")
+def delete_company_logo(
+    lid: UUID,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    _require_admin(u)
+    lead = _project_for_user(db, lid, u)
+    docs = (
+        db.query(LeadDocument)
+        .filter_by(lead_id=lead.id, document_type=PROJECT_LOGO_DOC_TYPE)
+        .all()
+    )
+    if not docs:
+        raise HTTPException(404, "Company logo not found")
+    for doc in docs:
+        old_path = doc.stored_path
+        db.delete(doc)
+        _delete_stored_path(old_path)
+    db.commit()
+    return {"deleted": True}
+
+
 def _stored_file(doc: LeadDocument) -> Path:
     root = Path(settings.STORAGE_DIR).resolve()
     path = Path(doc.stored_path or "").resolve()
@@ -358,7 +604,7 @@ def _stored_file(doc: LeadDocument) -> Path:
 def _doc_for_lead(db: Session, lid: UUID, doc_id: UUID, u: User) -> LeadDocument:
     lead = _project_for_user(db, lid, u)
     doc = db.get(LeadDocument, doc_id)
-    if not doc or doc.lead_id != lead.id or doc.document_type != PROJECT_DOC_TYPE:
+    if not doc or doc.lead_id != lead.id or doc.document_type not in (PROJECT_DOC_TYPE, PROJECT_LOGO_DOC_TYPE):
         raise HTTPException(404, "File not found")
     return doc
 
@@ -387,13 +633,8 @@ def delete_project_file(
 ):
     _require_admin(u)
     doc = _doc_for_lead(db, lid, doc_id, u)
-    root = Path(settings.STORAGE_DIR).resolve()
-    path = Path(doc.stored_path or "").resolve()
+    old_path = doc.stored_path
     db.delete(doc)
     db.commit()
-    if path.is_relative_to(root):
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            log.exception("Could not delete project file %s", doc_id)
+    _delete_stored_path(old_path)
     return {"id": str(doc_id), "deleted": True}

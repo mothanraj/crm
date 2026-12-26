@@ -18,7 +18,7 @@ from sqlalchemy import or_
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models import Lead, LeadAssignment, LeadSource, LeadStatus, Notification, Product, User
-from app.services.lead_service import SLA_STOP_STATUSES, is_direct_call_name
+from app.services.lead_service import NOT_ADDED_PROJECT, SLA_STOP_STATUSES, is_direct_call_name
 from app.services import email_service, export_jobs
 
 log = logging.getLogger(__name__)
@@ -70,7 +70,7 @@ def _sla_sweep():
             db.query(Lead)
             .outerjoin(LeadStatus, Lead.status_id == LeadStatus.id)
             .filter(
-                Lead.is_active.is_(True),
+                Lead.is_active.is_(True), NOT_ADDED_PROJECT,
                 Lead.sla_state == "PENDING",
                 Lead.sla_deadline.isnot(None),
                 Lead.sla_deadline < now,
@@ -275,7 +275,7 @@ def _assignment_retry_sweep_inner(db, now):
             seconds=max(0, int(settings.ASSIGNMENT_EMAIL_GRACE_SECONDS))
         )
         pending = db.query(Lead.id, Lead.primary_employee_id).filter(
-            Lead.is_active.is_(True),
+            Lead.is_active.is_(True), NOT_ADDED_PROJECT,
             Lead.primary_employee_id.isnot(None),
             Lead.assignment_email_sent_at.is_(None),
             Lead.created_at < grace_cutoff,
@@ -366,7 +366,7 @@ def _reminder_sweep():
             db.query(Lead)
             .outerjoin(LeadStatus, Lead.status_id == LeadStatus.id)
             .filter(
-                Lead.is_active.is_(True),
+                Lead.is_active.is_(True), NOT_ADDED_PROJECT,
                 Lead.primary_employee_id.isnot(None),
                 Lead.sla_state != "COMPLETED",
                 Lead.reminder_date.isnot(None),
@@ -429,7 +429,7 @@ def _overdue_digest():
             db.query(Lead)
             .outerjoin(LeadStatus, Lead.status_id == LeadStatus.id)
             .filter(
-                Lead.is_active.is_(True),
+                Lead.is_active.is_(True), NOT_ADDED_PROJECT,
                 Lead.sla_state == "OVERDUE",
                 Lead.primary_employee_id.isnot(None),
                 Lead.overdue_digest_at.is_(None),

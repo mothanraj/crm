@@ -21,6 +21,7 @@ from sqlalchemy import Date, Integer, String, and_, case, cast, exists, func, or
 from sqlalchemy.orm import Session
 
 from app.models import Lead, LeadActivity, LeadSource, LeadStatus, Product, User
+from app.services.lead_service import NOT_ADDED_PROJECT
 
 MONTH_NAMES = (
     "January", "February", "March", "April", "May", "June",
@@ -175,7 +176,7 @@ class LeadFilters:
 
 def _base(db: Session):
     return (
-        db.query(Lead)
+        db.query(Lead).filter(NOT_ADDED_PROJECT)
         .outerjoin(LeadStatus, Lead.status_id == LeadStatus.id)
         .outerjoin(LeadSource, Lead.source_id == LeadSource.id)
         .outerjoin(Product, Lead.product_id == Product.id)
@@ -186,7 +187,7 @@ def _base(db: Session):
 def apply_filters(q, f: LeadFilters, scope: DateScope | None = None):
     """AND across filter groups. Caller passes OR-lists already collected."""
     scope = scope or f.global_scope()
-    q = q.filter(Lead.is_active.is_(True))
+    q = q.filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
     dated = bool(scope.years or scope.months or scope.start or scope.end)
     if scope.years:
         q = q.filter(func.extract("year", Lead.enquiry_date).in_(scope.years))
@@ -724,7 +725,7 @@ def _progress_names(db: Session) -> list[str]:
 def _category_names(db: Session) -> list[str]:
     stored = [
         name for (name,) in (
-            db.query(func.distinct(category_expr())).filter(Lead.is_active.is_(True)).all()
+            db.query(func.distinct(category_expr())).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT).all()
         )
         if name
     ]
@@ -745,7 +746,7 @@ def _source_names(db: Session) -> list[str]:
             db.query(func.distinct(source_expr()))
             .select_from(Lead)
             .outerjoin(LeadSource, Lead.source_id == LeadSource.id)
-            .filter(Lead.is_active.is_(True))
+            .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
             .all()
         )
         if name
@@ -765,7 +766,7 @@ def _product_names(db: Session) -> list[str]:
             db.query(func.distinct(product_expr()))
             .select_from(Lead)
             .outerjoin(Product, Lead.product_id == Product.id)
-            .filter(Lead.is_active.is_(True))
+            .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
             .all()
         )
         if name
@@ -803,7 +804,7 @@ def _comparison_catalog(db: Session, kind: str, f: LeadFilters, found: list[str]
             return sorted(set(f.cars), key=_cars_sort_key)
         names = [
             name for (name,) in (
-                db.query(func.distinct(cars_expr())).filter(Lead.is_active.is_(True)).all()
+                db.query(func.distinct(cars_expr())).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT).all()
             )
             if name
         ]
@@ -1367,7 +1368,7 @@ def iter_export_rows(db: Session, f: LeadFilters, limit: int = 50000):
 def available_years(db: Session) -> list[int]:
     found = [
         int(year) for (year,) in db.query(func.extract("year", Lead.enquiry_date))
-        .filter(Lead.is_active.is_(True), Lead.enquiry_date.isnot(None))
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.enquiry_date.isnot(None))
         .distinct()
         .all()
         if year is not None
@@ -1383,7 +1384,7 @@ def meta_payload(db: Session) -> dict:
     years = available_years(db)
     data_years = [
         int(year) for (year,) in db.query(func.extract("year", Lead.enquiry_date))
-        .filter(Lead.is_active.is_(True), Lead.enquiry_date.isnot(None))
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT, Lead.enquiry_date.isnot(None))
         .distinct().all()
         if year is not None
     ]
@@ -1403,7 +1404,7 @@ def meta_payload(db: Session) -> dict:
     cities = [
         city for (city,) in (
             db.query(city_name)
-            .filter(Lead.is_active.is_(True))
+            .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
             .distinct()
             .order_by(city_name)
             .all()
@@ -1413,7 +1414,7 @@ def meta_payload(db: Session) -> dict:
     stored_categories = [
         name for (name,) in db.query(func.distinct(category_expr()))
         .select_from(Lead)
-        .filter(Lead.is_active.is_(True))
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
         .all()
         if name
     ]
@@ -1433,7 +1434,7 @@ def meta_payload(db: Session) -> dict:
         progress.insert(0, "Assigned")
     car_values = [
         name for (name,) in (
-            db.query(cars_expr().label("cars")).filter(Lead.is_active.is_(True)).distinct().all()
+            db.query(cars_expr().label("cars")).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT).distinct().all()
         )
         if name
     ]
@@ -1485,7 +1486,7 @@ def filter_option_values(db: Session, filter_type: str) -> list[str]:
     label = _filter_label_expr(filter_type)
     rows = (
         _base(db)
-        .filter(Lead.is_active.is_(True))
+        .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
         .with_entities(label)
         .distinct()
         .all()
@@ -1495,7 +1496,7 @@ def filter_option_values(db: Session, filter_type: str) -> list[str]:
 
 def _scoped_leads(db: Session, filter_type: str | None, filter_value: str | None):
     day = _lead_day()
-    q = _base(db).filter(Lead.is_active.is_(True))
+    q = _base(db).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
     if filter_type and filter_value:
         label = _filter_label_expr(filter_type)
         if filter_type == "progress" and filter_value == "Not Interested":
@@ -1667,7 +1668,7 @@ def build_filter_dashboard(
         "data_years": sorted({
             int(y) for (y,) in db.query(func.extract("year", _lead_day()))
             .select_from(Lead)
-            .filter(Lead.is_active.is_(True))
+            .filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
             .distinct().all()
             if y is not None
         }, reverse=True),
@@ -1836,7 +1837,7 @@ def _scoped_employee_leads(
 ):
     """Leads filtered by the same category/progress employees set on the leads page."""
     day = _lead_day()
-    q = _base(db).filter(Lead.is_active.is_(True))
+    q = _base(db).filter(Lead.is_active.is_(True), NOT_ADDED_PROJECT)
     if category:
         q = q.filter(category_expr() == category)
     if progress:
