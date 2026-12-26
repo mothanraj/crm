@@ -106,6 +106,10 @@ class Lead(Base):
     priority: Mapped[str] = mapped_column(Text, default="")
     is_starred: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     status_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lead_statuses.id"))
+    # Project List only: ONGOING / COMPLETED for converted leads (projects).
+    project_status: Mapped[str] = mapped_column(Text, default="ONGOING", server_default="ONGOING", nullable=False, index=True)
+    # Project List only: free-text contact person (any of name/phone/email).
+    contact_person: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     primary_employee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     technical_employee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     secondary_support_employee_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)

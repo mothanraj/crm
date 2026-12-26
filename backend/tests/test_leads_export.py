@@ -44,7 +44,7 @@ def test_pdf_renders_a_landscape_grid():
     assert pdf[:4] == b"%PDF"
 
 
-def test_detailed_report_pdf_header_says_vehicles():
+def test_detailed_report_pdf_header_says_no_of_cars():
     fitz = pytest.importorskip("fitz")
     from app.services.report_pdf import build_detailed_leads_pdf
 
@@ -61,8 +61,8 @@ def test_detailed_report_pdf_header_says_vehicles():
     }
     doc = fitz.open(stream=build_detailed_leads_pdf(payload), filetype="pdf")
     text = doc[0].get_text()
-    assert "Vehicles" in text
-    assert "Cars" not in text
+    assert "No. of Cars" in text
+    assert "Vehicles" not in text
 
 
 @pytest.fixture(params=["ADMIN", "EMPLOYEE"])

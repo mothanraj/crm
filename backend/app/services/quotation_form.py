@@ -47,6 +47,11 @@ DEFAULT_POST_WARRANTY = (
     "1. After the warranty period AMC is applicable.\n"
     "2. 3 - 4% of the Total cost per unit/year will be approximately charged for AMC."
 )
+DEFAULT_GENERAL_TERMS = (
+    "1. GST and Other Taxes as extra applicable.\n"
+    "2. This offer is valid for 15 days only.\n"
+    "3. One-year Warranty and Maintenance on the installed system."
+)
 DEFAULT_INTRODUCTION = (
     "E STAR Engineers Private Limited is a high-end Automated Multilevel Car/Auto/Bike "
     "Parking System, Design & Manufacturing Company in Association with International Tycoons "
@@ -460,6 +465,7 @@ def build_quotation_form_pdf(data: dict) -> bytes:
     payment_terms = (data.get("payment_terms") or "").strip() or DEFAULT_PAYMENT_TERMS
     delivery_period = normalize_delivery_period(data.get("delivery_period"))
     post_warranty = (data.get("post_warranty") or "").strip() or DEFAULT_POST_WARRANTY
+    general_terms = (data.get("general_terms") or "").strip() or DEFAULT_GENERAL_TERMS
     unit_cost = float(data.get("unit_cost") or 0)
     units = float(data.get("units") or 0)
     extra_lines = data.get("extra_lines") or []
@@ -630,13 +636,8 @@ def build_quotation_form_pdf(data: dict) -> bytes:
             story.append(table)
     story.append(Spacer(1, 14))
 
-    _terms = [
-        "GST and Other Taxes as extra applicable.",
-        "This offer is valid for 15 days only.",
-        "One-year Warranty and Maintenance on the installed system.",
-    ]
     # 2-option templates put ALL remaining content on page 2, so that page
-    # uses compact spacing (everything else keeps the original styles).
+    # uses the same section/line spacing for Terms, Scope, and Payment.
     compact2 = template_multi and option_count == 2
     section_use = ParagraphStyle(
         "section_c", parent=bold, fontSize=11, leading=15, spaceBefore=0, spaceAfter=4,
@@ -647,11 +648,14 @@ def build_quotation_form_pdf(data: dict) -> bytes:
     page2_section_use = ParagraphStyle(
         "page2_section_c", parent=section_use, spaceBefore=6, spaceAfter=4,
     ) if compact2 else page2_section
+    # On a 2-option page 2, Payment Terms follows Customer Scope, so its
+    # heading and lines use the same gap/leading as the sections above.
+    payment_head_use = page2_section_use if compact2 else first_page2
     term_item_use = ParagraphStyle("term_item_c", parent=small, spaceAfter=2) if compact2 else term_item
-    page2_item_use = ParagraphStyle("page2_item_c", parent=small, spaceAfter=2) if compact2 else page2_item
+    page2_item_use = term_item_use if compact2 else page2_item
     page1_tail = [
         Paragraph("<b>General Terms &amp; Conditions:</b>", section_use),
-        *[Paragraph(escape(f"{i}. {line}"), term_item_use) for i, line in enumerate(_terms, start=1)],
+        *_multiline_paras(general_terms, term_item_use),
         Paragraph("<b>Customer Scope:</b>", scope_section_use),
         *[Paragraph(escape(line), term_item_use) for line in [
             "1. Approval from the Competent Authority. Site Clearance if required.",
@@ -674,7 +678,7 @@ def build_quotation_form_pdf(data: dict) -> bytes:
         pass
     else:
         story.append(PageBreak())
-    story.append(Paragraph("<b>Payment Terms:</b>", first_page2))
+    story.append(Paragraph("<b>Payment Terms:</b>", payment_head_use))
     story.extend(_multiline_paras(payment_terms, page2_item_use))
     story.append(Paragraph("<b>Delivery Period:</b>", page2_section_use))
     story.extend(_multiline_paras(delivery_period, page2_item_use))

@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.api import admin_maintenance, analytics, auth, dashboard, employees, exports, importer, leads, leads_export, quotation_template, stream
+from app.api import admin_maintenance, analytics, auth, dashboard, employees, exports, importer, leads, leads_export, projects, quotation_template, stream
 from app.core.config import settings
 from app.core.http_middleware import RateLimitMiddleware, RequestContextMiddleware
 from app.db.session import engine
@@ -63,6 +63,7 @@ app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_credentials=_allow_credentials, allow_methods=["*"], allow_headers=["*"])
 app.include_router(auth.router)
 app.include_router(leads.router)
+app.include_router(projects.router)
 app.include_router(leads_export.router)
 app.include_router(importer.router)
 app.include_router(dashboard.router)

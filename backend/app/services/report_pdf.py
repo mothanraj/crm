@@ -1365,7 +1365,7 @@ DETAILED_LEAD_COLUMNS = [
     ("email", "Email"),
     ("city", "City"),
     ("contact_number", "Contact"),
-    ("cars", "Vehicles"),
+    ("cars", "No. of Cars"),
     ("product", "Product"),
     ("source", "Source"),
     ("status", "Current Status"),

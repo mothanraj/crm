@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     ADMIN_NAME: str = "Administrator"
     STORAGE_DIR: str = "../storage"
     MAX_UPLOAD_MB: int = 15
+    # Project List media (image/audio) streamed to disk; see api/projects.py.
+    PROJECT_MAX_UPLOAD_MB: int = 100
     OPEN_LEAD_LIMIT: int = 3
     CORS_ORIGINS: str = "http://localhost:5173"
     FRONTEND_URL: str = "http://localhost:5173"

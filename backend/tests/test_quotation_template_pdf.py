@@ -99,6 +99,13 @@ def test_legacy_payload_has_no_option_heading():
     assert "1. GST and Other Taxes as extra applicable." in text
 
 
+def test_custom_general_terms_appear_in_template_pdf():
+    text = _pdf_text(_template_pdf(general_terms="1. Custom tax note.\n2. Custom validity."))
+    assert "1. Custom tax note." in text
+    assert "2. Custom validity." in text
+    assert "This offer is valid for 15 days only." not in text
+
+
 @pytest.fixture
 def template_client(monkeypatch):
     captured = {}

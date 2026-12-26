@@ -12,6 +12,7 @@ const NAV = [
   { to: '/daily-report', label: 'Daily Report', icon: '🗓', roles: ['EMPLOYEE'] },
   { to: '/quotation-template', label: 'Quotation Template', icon: '🧾', roles: ['EMPLOYEE'] },
   { to: '/import', label: 'Import', icon: '⤴', roles: ['ADMIN'] },
+  { to: '/projects', label: 'Project List', icon: '📁', roles: ['ADMIN', 'EMPLOYEE'] },
   { to: '/employees', label: 'Employees', icon: '👤', roles: ['ADMIN'] },
   { to: '/employee-leads', label: 'Employee Leads', icon: '👥', roles: ['ADMIN'] },
   { to: '/reassignments', label: 'Reassign', icon: '⇄', roles: ['ADMIN'] },

@@ -1,0 +1,590 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api, apiErrorMessage } from '../services/api';
+import { EmptyState, KpiCard, fmtDMY, Modal, PageHeader, Spinner, moneyCell } from '../components/ui';
+
+const SIZE = 20;
+const ACCEPT = 'image/*,audio/*,.pdf,.xlsx';
+
+function fmtSize(bytes: any): string {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Fetches a project file through the authenticated axios client (an
+ *  <img>/<audio> tag alone cannot send the Bearer token) and exposes it as a
+ *  blob URL for inline preview. Shared by file previews and card covers. */
+function useProjectFileUrl(leadId: string, fileId: string | null) {
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    setUrl('');
+    setError('');
+    if (!leadId || !fileId) return;
+    const ctrl = new AbortController();
+    let objectUrl = '';
+    api.get(`/projects/${leadId}/files/${fileId}/content`, { responseType: 'blob', signal: ctrl.signal })
+      .then((r) => {
+        objectUrl = URL.createObjectURL(r.data);
+        if (!ctrl.signal.aborted) setUrl(objectUrl);
+      })
+      .catch((e: any) => {
+        if (e?.code !== 'ERR_CANCELED') setError(apiErrorMessage(e, 'Could not load this file.'));
+      });
+    return () => {
+      ctrl.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [leadId, fileId]);
+  return { url, error };
+}
+
+function StatusPill({ completed, className = '' }: { completed: boolean; className?: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ring-1 ${completed ? 'bg-green-100 text-green-800 ring-green-200' : 'bg-amber-100 text-amber-800 ring-amber-200'} ${className}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${completed ? 'bg-green-600' : 'bg-amber-500'}`} />
+      {completed ? 'Completed' : 'OnGoing'}
+    </span>
+  );
+}
+
+/** Card header: first uploaded image as cover, else a branded gradient with
+ *  customer initials. Enquiry chip + status pill overlay the cover. */
+function ProjectCover({ project }: { project: any }) {
+  const cover = (project.files || []).find((f: any) => f.kind === 'image');
+  const { url } = useProjectFileUrl(project.id, cover?.id || null);
+  const completed = (project.project_status || 'ONGOING') === 'COMPLETED';
+  const initials = String(project.customer_name || project.company_name || '?')
+    .trim().split(/\s+/).map((w: string) => w[0]).slice(0, 2).join('').toUpperCase() || '?';
+  return (
+    <div className="relative h-40 shrink-0 overflow-hidden bg-gradient-to-br from-[#0e7490] via-graphite-700 to-graphite-900">
+      {url ? (
+        <img src={url} alt={`${project.customer_name || 'Project'} photo`} className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 group-hover:scale-[1.03]" />
+      ) : (
+        <div className="flex h-full flex-col items-center justify-center text-white">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white/15 text-2xl font-bold ring-2 ring-white/30">{initials}</div>
+          {project.company_name && <div className="mt-2 max-w-[80%] truncate text-xs uppercase tracking-widest text-white/70">{project.company_name}</div>}
+        </div>
+      )}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/35 to-transparent" />
+      <span className="absolute left-3 top-3 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">{project.enquiry_number}</span>
+      <StatusPill completed={completed} className="absolute right-3 top-3" />
+    </div>
+  );
+}
+
+function ProjectFileCard({
+  leadId, file, isAdmin, onDeleted,
+}: {
+  leadId: string;
+  file: any;
+  isAdmin: boolean;
+  onDeleted: (fileId: string) => void;
+}) {
+  const { url, error: fetchError } = useProjectFileUrl(leadId, file.id);
+  const [actionError, setActionError] = useState('');
+  const loadError = fetchError || actionError;
+  const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const download = async () => {
+    setBusy(true);
+    try {
+      const res = await api.get(`/projects/${leadId}/files/${file.id}/content`, {
+        responseType: 'blob', params: { download: '1' }, timeout: 600000,
+      });
+      const objectUrl = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = file.name || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+    } catch (e: any) {
+      setActionError(apiErrorMessage(e, 'Download failed — please try again.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await api.delete(`/projects/${leadId}/files/${file.id}`);
+      onDeleted(file.id);
+    } catch (e: any) {
+      setActionError(apiErrorMessage(e, 'Could not delete this file.'));
+      setBusy(false);
+      setConfirmDelete(false);
+    }
+  };
+
+  return (
+    <div className={`rounded-lg border border-graphite-200 p-3 bg-white ${expanded ? 'sm:col-span-2 lg:col-span-3' : ''}`}>
+      <div className="flex items-start justify-center min-h-[44px]">
+        {loadError ? (
+          <p className="text-xs text-red-700 text-center py-4">{loadError}</p>
+        ) : !url ? (
+          <div className="py-6"><Spinner /></div>
+        ) : file.kind === 'image' ? (
+          <img
+            src={url}
+            alt={file.name}
+            className={`rounded object-contain cursor-pointer ${expanded ? 'max-h-[60vh] w-full' : 'max-h-36 w-full'}`}
+            onClick={() => setExpanded((v) => !v)}
+            title={expanded ? 'Click to shrink' : 'Click to enlarge'}
+          />
+        ) : file.kind === 'audio' ? (
+          <div className="w-full py-2">
+            <div className="text-2xl text-center mb-1" aria-hidden="true">🎵</div>
+            <audio controls preload="metadata" src={url} className="w-full" />
+          </div>
+        ) : (
+          <div className="text-3xl py-4" aria-hidden="true">📄</div>
+        )}
+      </div>
+      <p className="text-xs font-medium text-graphite-800 break-words mt-2" title={file.name}>{file.name}</p>
+      <p className="text-[11px] text-graphite-500">{fmtSize(file.size_bytes)}{file.uploaded_at ? ` · ${fmtDMY(file.uploaded_at)}` : ''}</p>
+      <div className="flex flex-wrap gap-2 mt-2">
+        <button type="button" className="btn-secondary !px-3 !py-1.5 text-xs" disabled={busy || !url} onClick={download}>
+          {busy && !confirmDelete ? 'Working…' : 'Download'}
+        </button>
+        {isAdmin && !confirmDelete && (
+          <button type="button" className="btn-danger !px-3 !py-1.5 text-xs" disabled={busy} onClick={() => setConfirmDelete(true)}>
+            Delete
+          </button>
+        )}
+        {isAdmin && confirmDelete && (
+          <>
+            <button type="button" className="btn-danger !px-3 !py-1.5 text-xs" disabled={busy} onClick={remove}>
+              {busy ? 'Deleting…' : 'Confirm delete'}
+            </button>
+            <button type="button" className="btn-secondary !px-3 !py-1.5 text-xs" disabled={busy} onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ProjectList() {
+  const role = localStorage.getItem('role') || '';
+  const isAdmin = role === 'ADMIN';
+
+  const [items, setItems] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState({ total: 0, ongoing: 0, completed: 0, total_value: 0, ongoing_value: 0, completed_value: 0 });
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [statusBusyId, setStatusBusyId] = useState('');
+  const [contactBusy, setContactBusy] = useState('');
+  // Value each contact-person input held on focus, so blur only saves on change.
+  const contactFocusRef = useRef<Record<string, string>>({});
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const [selected, setSelected] = useState<any>(null);
+  const [files, setFiles] = useState<any[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [filesError, setFilesError] = useState('');
+  const [uploading, setUploading] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => {
+      setLoading(true);
+      setError('');
+      api.get('/projects', {
+        params: { search, project_status: statusFilter, page, size: SIZE },
+        signal: ctrl.signal,
+      })
+        .then((r) => {
+          setItems(r.data.items || []);
+          setTotal(r.data.total ?? 0);
+          setSummary({ total: 0, ongoing: 0, completed: 0, total_value: 0, ongoing_value: 0, completed_value: 0, ...(r.data.summary || {}) });
+          const pages = Math.max(1, Math.ceil((r.data.total ?? 0) / SIZE));
+          if (page > pages) setPage(pages);
+        })
+        .catch((e: any) => {
+          if (e?.code === 'ERR_CANCELED') return;
+          setError(apiErrorMessage(e, 'Could not load projects.'));
+        })
+        .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
+    }, 300);
+    return () => { clearTimeout(t); ctrl.abort(); };
+  }, [search, statusFilter, page, refreshKey]);
+
+  const loadFiles = useCallback(async (leadId: string) => {
+    setFilesLoading(true);
+    setFilesError('');
+    try {
+      const r = await api.get(`/projects/${leadId}/files`);
+      setFiles(r.data.files || []);
+    } catch (e: any) {
+      setFilesError(apiErrorMessage(e, 'Could not load project files.'));
+    } finally {
+      setFilesLoading(false);
+    }
+  }, []);
+
+  const openFiles = (project: any) => {
+    setSelected(project);
+    setFiles(project.files || []);
+    setFilesError('');
+    void loadFiles(project.id);
+  };
+
+  const changeProjectStatus = async (project: any, value: string) => {
+    const previous = project.project_status || 'ONGOING';
+    if (value === previous) return;
+    setStatusBusyId(project.id);
+    setError('');
+    setItems((current) => current.map((it) => (it.id === project.id ? { ...it, project_status: value } : it)));
+    try {
+      await api.patch(`/projects/${project.id}/project-status`, { project_status: value });
+      setRefreshKey((k) => k + 1);
+    } catch (e: any) {
+      setItems((current) => current.map((it) => (it.id === project.id ? { ...it, project_status: previous } : it)));
+      setError(apiErrorMessage(e, 'Could not update project status.'));
+    } finally {
+      setStatusBusyId('');
+    }
+  };
+
+  const setContactLocal = (projectId: string, value: string) =>
+    setItems((current) => current.map((it) => (it.id === projectId ? { ...it, contact_person: value } : it)));
+
+  /** Save the free-text contact person on blur. Restores the focused value
+   *  and shows the server error if the save fails. */
+  const saveContactField = async (project: any, rawValue: string) => {
+    const key = `${project.id}:contact_person`;
+    const previous = contactFocusRef.current[key] ?? '';
+    const value = rawValue.trim();
+    if (value === previous.trim()) {
+      setContactLocal(project.id, value);
+      return;
+    }
+    setContactBusy(key);
+    setError('');
+    try {
+      const r = await api.patch(`/projects/${project.id}/contact-person`, { contact_person: value });
+      setContactLocal(project.id, r.data.contact_person ?? value);
+      contactFocusRef.current[key] = r.data.contact_person ?? value;
+    } catch (e: any) {
+      setContactLocal(project.id, previous);
+      setError(apiErrorMessage(e, 'Could not save contact person details.'));
+    } finally {
+      setContactBusy('');
+    }
+  };
+
+  const onPickFiles = async (picked: FileList | null) => {
+    if (!picked || picked.length === 0 || !selected) return;
+    const list = Array.from(picked);
+    setFilesError('');
+    try {
+      for (let i = 0; i < list.length; i += 1) {
+        const pickedFile = list[i];
+        setUploading(`Uploading ${i + 1} of ${list.length}: ${pickedFile.name}`);
+        const fd = new FormData();
+        fd.append('file', pickedFile);
+        await api.post(`/projects/${selected.id}/files`, fd, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          timeout: 600000,
+        });
+      }
+      await loadFiles(selected.id);
+      setRefreshKey((k) => k + 1);
+    } catch (e: any) {
+      setFilesError(apiErrorMessage(e, 'Upload failed — please try again.'));
+      void loadFiles(selected.id);
+    } finally {
+      setUploading('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const pages = Math.max(1, Math.ceil(total / SIZE));
+
+  return (
+    <div>
+      <PageHeader
+        title="Project List"
+        subtitle={isAdmin
+          ? 'Converted leads showcased as projects. Track OnGoing / Completed and attach project photos and audio.'
+          : 'All converted leads as projects (view only). Photos and audio uploaded by the admin appear here.'}
+      />
+
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 mb-5">
+        {([
+          { key: '', label: 'Total Projects', value: summary.total, sub: 'Converted leads', icon: '📁', tone: 'slate' as const },
+          { key: 'ONGOING', label: 'OnGoing', value: summary.ongoing, sub: `₹${moneyCell(summary.ongoing_value)} in progress`, icon: '⏳', tone: 'amber' as const },
+          { key: 'COMPLETED', label: 'Completed', value: summary.completed, sub: `₹${moneyCell(summary.completed_value)} delivered`, icon: '🏆', tone: 'green' as const },
+          { key: '', label: 'Total Project Value', value: `₹${moneyCell(summary.total_value)}`, sub: 'All converted projects', icon: '₹', tone: 'blue' as const },
+        ]).map((kpi) => {
+          const active = kpi.key !== '' && statusFilter === kpi.key;
+          return (
+            <button
+              key={kpi.label}
+              type="button"
+              aria-pressed={kpi.key !== '' ? active : undefined}
+              onClick={() => { if (kpi.key !== '') { setStatusFilter(active ? '' : kpi.key); setPage(1); } }}
+              className={`rounded-xl text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400 ${active ? 'ring-2 ring-brand-400' : ''} ${kpi.key !== '' ? 'cursor-pointer' : 'cursor-default'}`}
+            >
+              <KpiCard label={kpi.label} value={kpi.value} sub={kpi.sub} icon={kpi.icon} tone={kpi.tone} />
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-col lg:flex-row lg:items-center gap-3 mb-4">
+        <input
+          className="input flex-1 min-w-0 min-h-[44px]"
+          placeholder="🔍 Search customer, company, phone, enquiry, location…"
+          value={search}
+          onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+        />
+        <div className="flex self-start rounded-full bg-graphite-100 p-1" role="group" aria-label="Filter by project status">
+          {([
+            { value: '', label: `All (${summary.total})` },
+            { value: 'ONGOING', label: `OnGoing (${summary.ongoing})` },
+            { value: 'COMPLETED', label: `Completed (${summary.completed})` },
+          ]).map((opt) => (
+            <button
+              key={opt.value || 'ALL'}
+              type="button"
+              aria-pressed={statusFilter === opt.value}
+              onClick={() => { setStatusFilter(opt.value); setPage(1); }}
+              className={`min-h-[44px] whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium transition-colors ${statusFilter === opt.value ? 'bg-white text-graphite-900 shadow' : 'text-graphite-600 hover:text-graphite-900'}`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {total > 0 && (
+        <p className="text-sm text-graphite-500 mb-4">
+          Showing <span className="font-medium text-graphite-800">{Math.min((page - 1) * SIZE + items.length, total)}</span> of{' '}
+          <span className="font-medium text-graphite-800">{total}</span> projects
+          {statusFilter === 'ONGOING' && ' in progress'}
+          {statusFilter === 'COMPLETED' && ' completed'}
+        </p>
+      )}
+
+      {error && (
+        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">{error}</div>
+      )}
+
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5" aria-busy="true">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="card animate-pulse overflow-hidden rounded-2xl motion-reduce:animate-none">
+              <div className="h-40 bg-graphite-200" />
+              <div className="space-y-3 p-4 sm:p-5">
+                <div className="h-4 w-2/3 rounded bg-graphite-200" />
+                <div className="h-3 w-1/2 rounded bg-graphite-200" />
+                <div className="h-16 rounded-xl bg-graphite-100" />
+                <div className="h-9 w-full rounded-lg bg-graphite-200" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="card rounded-2xl px-4 py-12 text-center">
+          <div className="text-4xl" aria-hidden="true">🏆</div>
+          <p className="mt-3 font-medium text-graphite-700">{error ? 'Could not load projects' : 'No projects yet'}</p>
+          <p className="mt-1 text-sm text-graphite-500">{error ? 'Check your connection and retry.' : 'Converted leads will appear here as projects.'}</p>
+          {error && (
+            <button type="button" className="btn-primary mt-4" onClick={() => setRefreshKey((k) => k + 1)}>Retry</button>
+          )}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5 items-stretch">
+          {items.map((p) => {
+            const completed = (p.project_status || 'ONGOING') === 'COMPLETED';
+            const cars = p.quantity_num ?? (p.quantity_raw || '—');
+            return (
+              <article key={p.id} className="card group flex flex-col overflow-hidden rounded-2xl transition-shadow hover:shadow-lg">
+                <ProjectCover project={p} />
+                <div className="flex flex-1 flex-col p-4 sm:p-5">
+                  <h3 className="break-words text-base font-bold text-graphite-900">{p.customer_name || '—'}</h3>
+                  {p.company_name && <p className="break-words text-sm text-graphite-600">{p.company_name}</p>}
+                  {(p.location || p.city) && <p className="break-words text-xs text-graphite-500">{p.location || p.city}</p>}
+
+                  <div className="mt-4 space-y-2 rounded-xl bg-graphite-50 px-3 py-3 text-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="shrink-0 text-graphite-500">📍 Location</span>
+                      <span className="text-right font-medium text-graphite-900 break-words">{p.city || p.location || '—'}</span>
+                    </div>
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="shrink-0 text-graphite-500">🏭 Product</span>
+                      <span className="text-right font-medium text-graphite-900 break-words">{p.product_name || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="shrink-0 text-graphite-500">🚗 No. of Cars</span>
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold tabular-nums text-graphite-900 ring-1 ring-graphite-200">{cars}</span>
+                    </div>
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="shrink-0 text-graphite-500">📞 Phone</span>
+                      {p.contact_number
+                        ? <a href={`tel:${p.contact_number}`} className="text-right font-medium text-brand-700 hover:underline break-words">{p.contact_number}</a>
+                        : <span className="text-graphite-900">—</span>}
+                    </div>
+                    {p.email && (
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="shrink-0 text-graphite-500">✉ Email</span>
+                        <a href={`mailto:${p.email}`} className="text-right text-xs text-brand-700 hover:underline break-all">{p.email}</a>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-4 flex items-end justify-between gap-3">
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-graphite-500">Project Value</div>
+                      <div className="text-xl font-bold tabular-nums text-graphite-900">₹{moneyCell(p.quotation_value)}</div>
+                    </div>
+                    <Link to={`/leads/${p.id}`} className="shrink-0 text-sm font-medium text-brand-700 hover:underline">View lead →</Link>
+                  </div>
+
+                  <div className="mt-4 rounded-xl border border-graphite-200 bg-graphite-50/60 p-3">
+                    <label htmlFor={`contact-${p.id}`} className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-graphite-500">
+                      Contact Person
+                    </label>
+                    {isAdmin ? (
+                      <textarea
+                        id={`contact-${p.id}`}
+                        rows={2}
+                        className="input !py-2 w-full bg-white text-sm"
+                        placeholder="Type contact person name, phone or email…"
+                        value={p.contact_person || ''}
+                        disabled={contactBusy === `${p.id}:contact_person`}
+                        onFocus={(e) => { contactFocusRef.current[`${p.id}:contact_person`] = e.target.value; }}
+                        onChange={(e) => setContactLocal(p.id, e.target.value)}
+                        onBlur={(e) => void saveContactField(p, e.target.value)}
+                      />
+                    ) : p.contact_person ? (
+                      <p className="whitespace-pre-line break-words text-sm text-graphite-800">{p.contact_person}</p>
+                    ) : (
+                      <p className="text-sm text-graphite-400">—</p>
+                    )}
+                  </div>
+
+                  <div className="mt-auto pt-4">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <div className="flex-1">
+                        {isAdmin ? (
+                          <select
+                            className="input !py-2 min-h-[44px] w-full min-w-[150px]"
+                            value={p.project_status || 'ONGOING'}
+                            disabled={statusBusyId === p.id}
+                            onChange={(e) => void changeProjectStatus(p, e.target.value)}
+                            aria-label={`Project status for ${p.enquiry_number}`}
+                          >
+                            <option value="ONGOING">OnGoing</option>
+                            <option value="COMPLETED">Completed</option>
+                          </select>
+                        ) : (
+                          <StatusPill completed={completed} className="w-full justify-center !py-2" />
+                        )}
+                      </div>
+                      <button type="button" className="btn-primary flex-1 whitespace-nowrap" onClick={() => openFiles(p)}>
+                        {p.files_count ? `📁 ${p.files_count} file${p.files_count === 1 ? '' : 's'}` : '📁 View files'}
+                      </button>
+                    </div>
+                    <p className="mt-2 text-[11px] text-graphite-400">Enquiry {p.enquiry_number} · {fmtDMY(p.enquiry_date)}</p>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {total > SIZE && (
+        <div className="mt-6 flex flex-col items-center justify-between gap-3 text-sm sm:flex-row">
+          <span className="text-graphite-600">Page {page} of {pages} · {total} projects</span>
+          <div className="flex gap-2">
+            <button type="button" className="btn-secondary !px-4 !py-2" disabled={page <= 1} onClick={() => setPage((v) => Math.max(1, v - 1))}>← Previous</button>
+            <button type="button" className="btn-secondary !px-4 !py-2" disabled={page >= pages} onClick={() => setPage((v) => Math.min(pages, v + 1))}>Next →</button>
+          </div>
+        </div>
+      )}
+
+      <Modal
+        open={!!selected}
+        onClose={() => { setSelected(null); setFiles([]); setFilesError(''); setUploading(''); }}
+        title={selected ? `Project files — ${selected.customer_name || selected.enquiry_number}` : 'Project files'}
+        size="xl"
+        busy={!!uploading}
+      >
+        {selected && (
+          <div>
+            <p className="text-sm text-graphite-600 mb-3">
+              {selected.enquiry_number} · {selected.company_name || ''} · {selected.product_name || ''} ·{' '}
+              <span className="font-medium">{(selected.project_status || 'ONGOING') === 'COMPLETED' ? 'Completed' : 'OnGoing'}</span>
+            </p>
+
+            {filesError && <p className="text-sm text-red-700 mb-3">{filesError}</p>}
+
+            {isAdmin && (
+              <div className="mb-4 rounded-lg border border-dashed border-graphite-300 p-3">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={ACCEPT}
+                  className="hidden"
+                  onChange={(e) => void onPickFiles(e.target.files)}
+                />
+                <button
+                  type="button"
+                  className="btn-primary !py-2"
+                  disabled={!!uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {uploading ? 'Uploading…' : '⬆ Upload image / audio files'}
+                </button>
+                <p className="text-xs text-graphite-500 mt-2">
+                  Images and audio (plus PDF/XLSX), up to 100 MB per file. You can select several at once.
+                </p>
+                {uploading && <p className="text-xs text-graphite-700 mt-1">{uploading}</p>}
+              </div>
+            )}
+
+            {filesLoading ? (
+              <div className="flex justify-center py-10"><Spinner /></div>
+            ) : files.length === 0 ? (
+              <EmptyState title="No files yet" hint={isAdmin ? 'Upload project photos or audio above.' : 'The admin has not uploaded any files for this project yet.'} />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {files.map((f) => (
+                  <ProjectFileCard
+                    key={f.id}
+                    leadId={selected.id}
+                    file={f}
+                    isAdmin={isAdmin}
+                    onDeleted={(fileId) => {
+                      setFiles((current) => current.filter((x) => x.id !== fileId));
+                      setRefreshKey((k) => k + 1);
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

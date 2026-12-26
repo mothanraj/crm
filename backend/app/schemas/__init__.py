@@ -189,6 +189,7 @@ class QuoteFormIn(BaseModel):
     payment_terms: str = ""
     delivery_period: str = ""
     post_warranty: str = ""
+    general_terms: str = ""
     introduction: str = ""
     quotation_date: Optional[date] = None
     extra_lines: list[QuoteLineIn] = []
@@ -218,6 +219,7 @@ class QuoteTemplateIn(BaseModel):
     to_address: str = ""
     subject: str = ""
     introduction: str = ""
+    general_terms: str = ""
     payment_terms: str = ""
     delivery_period: str = ""
     post_warranty: str = ""

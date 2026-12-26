@@ -8,6 +8,7 @@ const Analytics = lazy(() => import('../pages/analytics').then((m) => ({ default
 const CreateLead = lazy(() => import('../pages/createLead').then((m) => ({ default: m.CreateLead })));
 const EmployeeDailyReport = lazy(() => import('../pages/dailyReport').then((m) => ({ default: m.EmployeeDailyReport })));
 const QuotationTemplate = lazy(() => import('../pages/quotationTemplate').then((m) => ({ default: m.QuotationTemplate })));
+const ProjectList = lazy(() => import('../pages/projectList').then((m) => ({ default: m.ProjectList })));
 
 function Role({ children, roles }: { children: React.ReactElement; roles?: string[] }) {
   const token = localStorage.getItem('token');
@@ -42,6 +43,7 @@ export function AppRoutes() {
           <Route path="/leads/:id" element={<Role><Detail /></Role>} />
           <Route path="/create-lead" element={<Role roles={['ADMIN']}><CreateLead /></Role>} />
           <Route path="/import" element={<Role roles={['ADMIN']}><ImportPage /></Role>} />
+          <Route path="/projects" element={<Role roles={['ADMIN', 'EMPLOYEE']}><ProjectList /></Role>} />
           <Route path="/employees" element={<Role roles={['ADMIN']}><EmployeesPage /></Role>} />
           <Route path="/employee-leads" element={<Role roles={['ADMIN']}><EmployeeLeads /></Role>} />
           <Route path="/reassignments" element={<Role roles={['ADMIN']}><ReassignmentsPage /></Role>} />

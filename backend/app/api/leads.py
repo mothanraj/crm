@@ -112,6 +112,7 @@ def _serialize(
         "product_name": product_name or "",
         "source_name": source_name or "",
         "status_id": str(l.status_id),
+        "project_status": getattr(l, "project_status", None) or "ONGOING",
         "primary_employee_id": str(l.primary_employee_id) if l.primary_employee_id else None,
         "sla_state": l.sla_state,
         "sla_deadline": l.sla_deadline.isoformat() if l.sla_deadline else None,
@@ -521,19 +522,19 @@ def _validate_form_cars(raw, product_name: str) -> tuple[int | None, str | None]
     try:
         value = float(text)
     except (TypeError, ValueError):
-        return None, "You have entered wrong No. of Vehicles — must be a number"
+        return None, "You have entered wrong No. of Cars — must be a number"
     if product == "Others":
         if value != int(value) or value < 1:
-            return None, "You have entered wrong No. of Vehicles — whole number starting at 1"
+            return None, "You have entered wrong No. of Cars — whole number starting at 1"
         return int(value), None
     if value != int(value) or value < 2:
-        return None, "You have entered wrong No. of Vehicles — whole number starting at 2"
+        return None, "You have entered wrong No. of Cars — whole number starting at 2"
     cars = int(value)
     if not product or allows_odd_cars(product):
         return cars, None
     if cars % 2 != 0:
         return None, (
-            "You have entered wrong No. of Vehicles — even numbers only for "
+            "You have entered wrong No. of Cars — even numbers only for "
             "Tower / Two Post / Four Post / Pit Stack / Bike Parking"
         )
     return cars, None
@@ -1238,7 +1239,7 @@ def _next_revision(current: str | None) -> str:
 
 def _quotation_form_dict(db: Session, lead: Lead, quote: Quotation | None = None) -> dict:
     from app.services.quotation_form import (
-        DEFAULT_PAYMENT_TERMS, DEFAULT_POST_WARRANTY, DEFAULT_INTRODUCTION,
+        DEFAULT_PAYMENT_TERMS, DEFAULT_POST_WARRANTY, DEFAULT_INTRODUCTION, DEFAULT_GENERAL_TERMS,
         normalize_delivery_period,
         build_quotation_ref, calc_form_totals, clean_extra_lines, enquiry_ddmm,
         next_quote_seq,
@@ -1286,6 +1287,7 @@ def _quotation_form_dict(db: Session, lead: Lead, quote: Quotation | None = None
     payment_terms = (notes.get("payment_terms") or "").strip() or DEFAULT_PAYMENT_TERMS
     delivery_period = normalize_delivery_period(notes.get("delivery_period"))
     post_warranty = (notes.get("post_warranty") or "").strip() or DEFAULT_POST_WARRANTY
+    general_terms = (notes.get("general_terms") or "").strip() or DEFAULT_GENERAL_TERMS
     introduction = notes["introduction"] if "introduction" in notes else DEFAULT_INTRODUCTION
     extra_lines = clean_extra_lines(notes.get("extra_lines") or [])
     table_copies = max(1, min(int(notes.get("table_copies") or 1), 10))
@@ -1313,6 +1315,7 @@ def _quotation_form_dict(db: Session, lead: Lead, quote: Quotation | None = None
         "payment_terms": payment_terms,
         "delivery_period": delivery_period,
         "post_warranty": post_warranty,
+        "general_terms": general_terms,
         "introduction": introduction,
         "unit_cost": int(round(unit_cost)) if unit_cost else 0,
         "units": units,
@@ -1384,6 +1387,7 @@ def save_quotation_form(lid: UUID, body: QuoteFormIn, db: Session = Depends(get_
         "payment_terms": (body.payment_terms or "").strip(),
         "delivery_period": (body.delivery_period or "").strip(),
         "post_warranty": (body.post_warranty or "").strip(),
+        "general_terms": (body.general_terms or "").strip(),
         "introduction": body.introduction if body.introduction is not None else "",
         "units": float(body.units),
         "extra_lines": extra_lines,

@@ -19,6 +19,8 @@ const DEFAULT_DELIVERY =
   '1. 2 - 3 Months from the date of receipt of Advance payment along with PO or on-site readiness condition.';
 const DEFAULT_POST_WARRANTY =
   '1. After the warranty period AMC is applicable.\n2. 3 - 4% of the Total cost per unit/year will be approximately charged for AMC.';
+const DEFAULT_GENERAL_TERMS =
+  '1. GST and Other Taxes as extra applicable.\n2. This offer is valid for 15 days only.\n3. One-year Warranty and Maintenance on the installed system.';
 // Safety cap only (mirrors the backend schema limit) — Duplicate keeps adding
 // Option 4, 5, 6… until this many tables exist.
 const MAX_OPTIONS = 10;
@@ -39,6 +41,7 @@ type TemplateForm = {
   to_address: string;
   subject: string;
   introduction: string;
+  general_terms: string;
   payment_terms: string;
   delivery_period: string;
   post_warranty: string;
@@ -61,6 +64,7 @@ const blankForm = (): TemplateForm => ({
   to_address: '',
   subject: '',
   introduction: DEFAULT_INTRODUCTION,
+  general_terms: DEFAULT_GENERAL_TERMS,
   payment_terms: DEFAULT_PAYMENT,
   delivery_period: DEFAULT_DELIVERY,
   post_warranty: DEFAULT_POST_WARRANTY,
@@ -103,6 +107,7 @@ function toTemplateForm(d: any): TemplateForm {
     to_address: typeof d.to_address === 'string' ? d.to_address : '',
     subject: typeof d.subject === 'string' ? d.subject : '',
     introduction: typeof d.introduction === 'string' ? d.introduction : DEFAULT_INTRODUCTION,
+    general_terms: typeof d.general_terms === 'string' && d.general_terms.trim() ? d.general_terms : DEFAULT_GENERAL_TERMS,
     payment_terms: typeof d.payment_terms === 'string' ? d.payment_terms : DEFAULT_PAYMENT,
     delivery_period: typeof d.delivery_period === 'string' ? d.delivery_period : DEFAULT_DELIVERY,
     post_warranty: typeof d.post_warranty === 'string' ? d.post_warranty : DEFAULT_POST_WARRANTY,
@@ -326,6 +331,7 @@ export function QuotationTemplate() {
     to_address: form.to_address.trim(),
     subject: form.subject.trim(),
     introduction: form.introduction,
+    general_terms: form.general_terms.trim(),
     payment_terms: form.payment_terms.trim(),
     delivery_period: form.delivery_period.trim(),
     post_warranty: form.post_warranty.trim(),
@@ -651,26 +657,28 @@ export function QuotationTemplate() {
     </div>
   );
 
+  const termLineClass = '!text-[13.5px] !leading-relaxed whitespace-pre-wrap';
+
   const termsScope = (
     <div className="space-y-5 text-base sm:text-[13.5px] leading-relaxed">
           <div>
             <div className="font-bold mb-2">General Terms &amp; Conditions:</div>
-            <ol className="list-decimal pl-5 space-y-1">
-              <li>GST and Other Taxes as extra applicable.</li>
-              <li>This offer is valid for 15 days only.</li>
-              <li>One-year Warranty and Maintenance on the installed system.</li>
-            </ol>
+            <QuoteField readOnly={!editing}
+              multiline
+              value={form.general_terms}
+              onChange={(e: any) => set({ general_terms: e.target.value })}
+              className={termLineClass}
+            />
           </div>
-          <div className="pt-2">
+          <div>
             <div className="font-bold mb-2">Customer Scope:</div>
-            <ol className="list-decimal pl-5 space-y-1">
+            <ol className="list-decimal pl-5 space-y-1 leading-relaxed">
               <li>Approval from the Competent Authority. Site Clearance if required.</li>
               <li>Civil Foundations, Civil Works and Cladding are Additional</li>
               <li>3 Phase Power Supply. Stabilized Power &amp; dedicated Earth for installation and operation to be provided by the Client.</li>
               <li>The Client must provide an appropriate storage area at the site.</li>
             </ol>
           </div>
-
     </div>
   );
 
@@ -682,7 +690,7 @@ export function QuotationTemplate() {
                   multiline
                   value={form.payment_terms}
                   onChange={(e: any) => set({ payment_terms: e.target.value })}
-                  className="min-h-[72px] text-base sm:text-[13.5px] whitespace-pre-wrap"
+                  className={termLineClass}
                 />
               </div>
               <div>
@@ -691,7 +699,7 @@ export function QuotationTemplate() {
                   multiline
                   value={form.delivery_period}
                   onChange={(e: any) => set({ delivery_period: e.target.value })}
-                  className="min-h-[52px] text-base sm:text-[13.5px] whitespace-pre-wrap"
+                  className={termLineClass}
                 />
               </div>
               <div>
@@ -700,7 +708,7 @@ export function QuotationTemplate() {
                   multiline
                   value={form.post_warranty}
                   onChange={(e: any) => set({ post_warranty: e.target.value })}
-                  className="min-h-[52px] text-base sm:text-[13.5px] whitespace-pre-wrap"
+                  className={termLineClass}
                 />
               </div>
     </div>
@@ -828,9 +836,11 @@ export function QuotationTemplate() {
             <div className="mx-auto w-full max-w-[210mm] mb-2 text-xs font-sans text-graphite-500">Page 2 of {totalPages}</div>
             <QuotePage>
               {miniLetterhead}
-              {termsScope}
-              {paymentBlock}
-              {signatureBlock}
+              <div className="space-y-5">
+                {termsScope}
+                {paymentBlock}
+                {signatureBlock}
+              </div>
               <QuoteFooter />
             </QuotePage>
           </div>

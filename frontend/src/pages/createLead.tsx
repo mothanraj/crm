@@ -59,18 +59,18 @@ const ODD_OK_PRODUCTS = new Set([
 function validateCars(raw: string, product: string): string | null {
   const text = (raw || '').trim();
   if (!text) return null;
-  if (!/^\d+$/.test(text)) return 'You have entered wrong No. of Vehicles — numbers only, whole number ≥ 2';
+  if (!/^\d+$/.test(text)) return 'You have entered wrong No. of Cars — numbers only, whole number ≥ 2';
   const n = Number(text);
   if (product === 'Others') {
     // Per-vehicle pricing (₹5,00,000 × vehicles): no min-2/even rules.
-    if (!Number.isInteger(n) || n < 1) return 'You have entered wrong No. of Vehicles — whole number starting at 1';
+    if (!Number.isInteger(n) || n < 1) return 'You have entered wrong No. of Cars — whole number starting at 1';
     return null;
   }
-  if (!Number.isInteger(n) || n < 2) return 'You have entered wrong No. of Vehicles — whole number starting at 2';
+  if (!Number.isInteger(n) || n < 2) return 'You have entered wrong No. of Cars — whole number starting at 2';
   if (!product || ODD_OK_PRODUCTS.has(product)) return null;
   if (n % 2 !== 0) {
     if (product === 'Bike Parking') return 'Bike Parking accepts even number of vehicles only (2 bikes = 1 unit) — odd numbers are not allowed';
-    return 'You have entered wrong No. of Vehicles — even numbers only for Tower / Two Post / Four Post / Pit Stack / Bike Parking';
+    return 'You have entered wrong No. of Cars — even numbers only for Tower / Two Post / Four Post / Pit Stack / Bike Parking';
   }
   return null;
 }
@@ -348,7 +348,7 @@ export function CreateLead() {
           {field('City', (
             <input className="input w-full" value={form.city} onChange={(e) => set('city', e.target.value)} />
           ))}
-          {field('No. of Vehicles', (
+          {field('No. of Cars', (
             <>
               <input
                 className="input w-full"

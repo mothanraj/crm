@@ -1557,6 +1557,7 @@ function QuotationFormModal({
     payment_terms: defaultPayment,
     delivery_period: defaultDelivery,
     post_warranty: defaultWarranty,
+    general_terms: '1. GST and Other Taxes as extra applicable.\n2. This offer is valid for 15 days only.\n3. One-year Warranty and Maintenance on the installed system.',
     unit_cost: '',
     units: '',
     extra_lines: [] as { description: string; unit_cost: string; units: string }[],
@@ -1599,6 +1600,7 @@ function QuotationFormModal({
             return d.delivery_period;
           })(),
           post_warranty: d.post_warranty || defaultWarranty,
+          general_terms: (d.general_terms || '').trim() || '1. GST and Other Taxes as extra applicable.\n2. This offer is valid for 15 days only.\n3. One-year Warranty and Maintenance on the installed system.',
           unit_cost: d.unit_cost != null ? String(d.unit_cost) : '',
           units: d.units != null ? String(d.units) : '',
           extra_lines: Array.isArray(d.extra_lines) ? d.extra_lines.map((line: any) => ({
@@ -1689,6 +1691,7 @@ function QuotationFormModal({
     payment_terms: form.payment_terms.trim(),
     delivery_period: form.delivery_period.trim(),
     post_warranty: form.post_warranty.trim(),
+    general_terms: form.general_terms.trim(),
     unit_cost: unitCost,
     units,
     quotation_date: form.quotation_date || undefined,
@@ -1720,6 +1723,7 @@ function QuotationFormModal({
       payment_terms: data.payment_terms || cur.payment_terms,
       delivery_period: data.delivery_period || cur.delivery_period,
       post_warranty: data.post_warranty || cur.post_warranty,
+      general_terms: data.general_terms || cur.general_terms,
       introduction: data.introduction != null ? data.introduction : cur.introduction,
     }));
     onSaved(lead.id, {
@@ -2125,11 +2129,12 @@ function QuotationFormModal({
               <div className="space-y-5 text-base sm:text-[13.5px] leading-relaxed">
                 <div>
                   <div className="font-bold mb-2">General Terms &amp; Conditions:</div>
-                  <ol className="list-decimal pl-5 space-y-1">
-                    <li>GST and Other Taxes as extra applicable.</li>
-                    <li>This offer is valid for 15 days only.</li>
-                    <li>One-year Warranty and Maintenance on the installed system.</li>
-                  </ol>
+                  <QuoteField readOnly={!editing}
+                    multiline
+                    value={form.general_terms}
+                    onChange={(e: any) => set({ general_terms: e.target.value })}
+                    className="!text-[13.5px] !leading-relaxed whitespace-pre-wrap"
+                  />
                 </div>
                     <div className="break-before-page pt-6">
                   <div className="font-bold mb-2">Customer Scope:</div>
@@ -4882,7 +4887,7 @@ const DETAILED_LEAD_COLUMNS: Array<{ key: string; label: string; cls: string; mo
   { key: 'email', label: 'Email', cls: '!text-left' },
   { key: 'city', label: 'City', cls: '!text-center' },
   { key: 'contact_number', label: 'Contact', cls: '!text-center', nowrap: true },
-  { key: 'cars', label: 'Vehicles', cls: '!text-center' },
+  { key: 'cars', label: 'No. of Cars', cls: '!text-center' },
   { key: 'product', label: 'Product', cls: '!text-left' },
   { key: 'source', label: 'Source', cls: '!text-center' },
   { key: 'status', label: 'Current Status', cls: '!text-center' },

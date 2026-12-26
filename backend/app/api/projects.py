@@ -1,0 +1,399 @@
+"""Project List: converted leads presented as projects (admin sidebar).
+
+A project is a lead whose *current* status is "Converted" (and is_active).
+Each project carries a ``project_status`` of ONGOING/COMPLETED that only an
+admin may change, plus image/audio files (stored as LeadDocument rows with
+document_type="ProjectMedia", streamed to disk under storage/projects/).
+
+Employees see the same full project list as admins but are view-only:
+every upload, delete, status change and contact-person edit is admin-only
+and enforced here from the JWT role, not from anything the client sends.
+"""
+import logging
+import mimetypes
+import os
+from pathlib import Path
+from urllib.parse import quote
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.deps import admin_only, current_user
+from app.db.session import get_db
+from app.models import (
+    Lead, LeadDocument, LeadSource, LeadStatus, LeadStatusHistory, Product, User,
+)
+from app.utils.storage import get_storage
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+STATUS_CONVERTED = "Converted"
+PROJECT_STATUSES = ("ONGOING", "COMPLETED")
+PROJECT_DOC_TYPE = "ProjectMedia"
+
+_MEDIA_OVERRIDES = {
+    ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+}
+
+
+def _money_str(v) -> str | None:
+    if v is None:
+        return None
+    try:
+        return str(int(round(float(v))))
+    except (TypeError, ValueError):
+        return None
+
+
+def _escape_like(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _role_name(u: User) -> str | None:
+    return getattr(getattr(u, "role", None), "name", None)
+
+
+def _require_admin(u: User) -> None:
+    """Mutations are admin-only. Enforced in-body as well as via the
+    admin_only dependency so the rule holds however the handler is reached."""
+    if _role_name(u) != "ADMIN":
+        raise HTTPException(403, "Admin only")
+
+
+def _converted_status_id(db: Session):
+    row = db.query(LeadStatus.id).filter(LeadStatus.name == STATUS_CONVERTED).first()
+    return row[0] if row else None
+
+
+def _project_for_user(db: Session, lid: UUID, u: User) -> Lead:
+    """404 if missing/not a current converted lead; 403 if an employee asks
+    for a project that is not assigned to them."""
+    lead = db.get(Lead, lid)
+    if not lead or not lead.is_active:
+        raise HTTPException(404, "Project not found")
+    role = _role_name(u)
+    if role not in ("ADMIN", "EMPLOYEE"):
+        raise HTTPException(403, "Not allowed")
+    status = db.get(LeadStatus, lead.status_id) if lead.status_id else None
+    if not status or status.name != STATUS_CONVERTED:
+        raise HTTPException(404, "Project not found")
+    return lead
+
+
+def _file_kind(doc: LeadDocument) -> str:
+    ext = os.path.splitext(doc.file_name or "")[1].lower()
+    if ext in _MEDIA_OVERRIDES or (doc.content_type or "").startswith("audio/"):
+        return "audio"
+    if (doc.content_type or "").startswith("image/") or ext in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
+        return "image"
+    return "other"
+
+
+def _media_type(doc: LeadDocument) -> str:
+    ext = os.path.splitext(doc.file_name or "")[1].lower()
+    if ext in _MEDIA_OVERRIDES:
+        return _MEDIA_OVERRIDES[ext]
+    guessed = mimetypes.guess_type(doc.file_name or "")[0]
+    if guessed:
+        return guessed
+    if doc.content_type:
+        return doc.content_type
+    return "application/octet-stream"
+
+
+def _doc_dict(doc: LeadDocument) -> dict:
+    return {
+        "id": str(doc.id),
+        "name": doc.file_name,
+        "content_type": doc.content_type or "",
+        "media_type": _media_type(doc),
+        "kind": _file_kind(doc),
+        "size_bytes": int(doc.size_bytes or 0),
+        "document_type": doc.document_type or "",
+        "uploaded_by": str(doc.uploaded_by) if doc.uploaded_by else None,
+        "uploaded_at": doc.uploaded_at.isoformat() if getattr(doc, "uploaded_at", None) else None,
+    }
+
+
+def _base_query(db: Session, u: User, converted_id):
+    q = (
+        db.query(Lead)
+        .join(LeadStatus, Lead.status_id == LeadStatus.id)
+        .filter(Lead.is_active.is_(True), LeadStatus.name == STATUS_CONVERTED)
+    )
+    if converted_id is None:  # status not seeded: no projects can exist
+        q = q.filter(Lead.id.is_(None))
+    # Employees see the same full project list as admins (view-only there);
+    # mutations stay admin-only in the handlers below.
+    return q
+
+
+@router.get("")
+def list_projects(
+    db: Session = Depends(get_db), u: User = Depends(current_user),
+    search: str = "", project_status: str = "", page: int = 1, size: int = 20,
+):
+    if _role_name(u) not in ("ADMIN", "EMPLOYEE"):
+        raise HTTPException(403, "Not allowed")
+    page = max(1, page)
+    size = min(max(1, size), 100)
+    status_filter = (project_status or "").strip().upper()
+    if status_filter and status_filter not in PROJECT_STATUSES:
+        raise HTTPException(400, "Invalid project_status filter")
+    converted_id = _converted_status_id(db)
+
+    def scoped(apply_search: bool, apply_status: bool):
+        q = _base_query(db, u, converted_id)
+        if apply_search and search:
+            like = f"%{_escape_like(search.strip())}%"
+            q = q.filter(or_(
+                Lead.customer_name.ilike(like, escape="\\"),
+                Lead.company_name.ilike(like, escape="\\"),
+                Lead.contact_number.ilike(like, escape="\\"),
+                Lead.enquiry_number.ilike(like, escape="\\"),
+                Lead.email.ilike(like, escape="\\"),
+                Lead.city.ilike(like, escape="\\"),
+                Lead.location.ilike(like, escape="\\"),
+                Lead.contact_person.ilike(like, escape="\\"),
+            ))
+        if apply_status and status_filter:
+            q = q.filter(Lead.project_status == status_filter)
+        return q
+
+    # Summary respects search but not the status filter, so the OnGoing /
+    # Completed counts stay meaningful while a filter is selected.
+    summary_q = scoped(apply_search=True, apply_status=False)
+    summary = {
+        "total": 0, "ongoing": 0, "completed": 0,
+        "total_value": 0, "ongoing_value": 0, "completed_value": 0,
+    }
+    value_rows = (
+        summary_q.with_entities(
+            Lead.project_status, func.count(),
+            func.coalesce(func.sum(Lead.quotation_value), 0),
+        )
+        .group_by(Lead.project_status)
+        .all()
+    )
+    for st, n, val in value_rows:
+        count = int(n or 0)
+        amount = int(round(float(val or 0)))
+        summary["total"] += count
+        summary["total_value"] += amount
+        if (st or "ONGOING") == "COMPLETED":
+            summary["completed"] += count
+            summary["completed_value"] += amount
+        else:
+            summary["ongoing"] += count
+            summary["ongoing_value"] += amount
+
+    q = scoped(apply_search=True, apply_status=True)
+    total = q.count()
+    rows = q.order_by(Lead.updated_at.desc(), Lead.id.desc()).offset((page - 1) * size).limit(size).all()
+
+    prod_ids = {r.product_id for r in rows if r.product_id}
+    src_ids = {r.source_id for r in rows if r.source_id}
+    emp_ids = {r.primary_employee_id for r in rows if r.primary_employee_id}
+    products = {p.id: p.name for p in db.query(Product).filter(Product.id.in_(prod_ids)).all()} if prod_ids else {}
+    sources = {s.id: s.name for s in db.query(LeadSource).filter(LeadSource.id.in_(src_ids)).all()} if src_ids else {}
+    employees = {x.id: x.name for x in db.query(User).filter(User.id.in_(emp_ids)).all()} if emp_ids else {}
+
+    lead_ids = [r.id for r in rows]
+    converted_at: dict = {}
+    files_by_lead: dict = {lid: [] for lid in lead_ids}
+    if lead_ids:
+        if converted_id is not None:
+            hist = (
+                db.query(LeadStatusHistory.lead_id, LeadStatusHistory.changed_at)
+                .filter(LeadStatusHistory.lead_id.in_(lead_ids),
+                        LeadStatusHistory.new_status_id == converted_id)
+                .order_by(LeadStatusHistory.changed_at.desc())
+                .all()
+            )
+            for lid_, at in hist:
+                converted_at.setdefault(lid_, at)
+        docs = (
+            db.query(LeadDocument)
+            .filter(LeadDocument.lead_id.in_(lead_ids), LeadDocument.document_type == PROJECT_DOC_TYPE)
+            .order_by(LeadDocument.uploaded_at.asc(), LeadDocument.id.asc())
+            .all()
+        )
+        for d in docs:
+            files_by_lead.setdefault(d.lead_id, []).append(_doc_dict(d))
+
+    items = []
+    for r in rows:
+        files = files_by_lead.get(r.id, [])
+        items.append({
+            "id": str(r.id),
+            "enquiry_number": r.enquiry_number,
+            "enquiry_date": str(r.enquiry_date) if r.enquiry_date else None,
+            "customer_name": r.customer_name,
+            "company_name": r.company_name,
+            "location": r.location or "",
+            "city": r.city or "",
+            "contact_number": r.contact_number,
+            "alternate_contact": r.alternate_contact or "",
+            "email": r.email,
+            "product_id": str(r.product_id) if r.product_id else None,
+            "product_name": products.get(r.product_id, "") or r.product_raw or "",
+            "product_raw": r.product_raw or "",
+            "quantity_raw": r.quantity_raw,
+            "quantity_num": float(r.quantity_num) if r.quantity_num is not None else None,
+            "source_id": str(r.source_id) if r.source_id else None,
+            "source_name": sources.get(r.source_id, ""),
+            "lead_value": _money_str(r.lead_value),
+            "quotation_value": _money_str(r.quotation_value),
+            "status_id": str(r.status_id),
+            "project_status": getattr(r, "project_status", None) or "ONGOING",
+            "contact_person": getattr(r, "contact_person", "") or "",
+            "primary_employee_id": str(r.primary_employee_id) if r.primary_employee_id else None,
+            "primary_employee_name": employees.get(r.primary_employee_id, ""),
+            "converted_at": (converted_at.get(r.id) or r.updated_at).isoformat()
+            if (converted_at.get(r.id) or r.updated_at) else None,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+            "files": files,
+            "files_count": len(files),
+        })
+    return {"total": total, "summary": summary, "items": items}
+
+
+class ProjectStatusIn(BaseModel):
+    project_status: str
+
+
+@router.patch("/{lid}/project-status")
+def set_project_status(
+    lid: UUID, body: ProjectStatusIn,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    _require_admin(u)
+    value = (body.project_status or "").strip().upper()
+    if value not in PROJECT_STATUSES:
+        raise HTTPException(400, "Project status must be ONGOING or COMPLETED")
+    lead = _project_for_user(db, lid, u)
+    lead.project_status = value
+    db.commit()
+    return {"id": str(lead.id), "project_status": lead.project_status}
+
+
+class ContactPersonIn(BaseModel):
+    contact_person: str | None = None
+
+
+@router.patch("/{lid}/contact-person")
+def set_contact_person(
+    lid: UUID, body: ContactPersonIn,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Replace the free-text Contact Person field (admin only).
+
+    One text field: the admin may type any combination of name, phone
+    and/or email (typically one per line). "" clears it; overlong input is
+    rejected (400) with nothing saved, so the UI can restore the old value.
+    """
+    _require_admin(u)
+    value = (body.contact_person or "").strip()
+    if len(value) > 500:
+        raise HTTPException(400, "Contact person text is too long (max 500 characters)")
+    lead = _project_for_user(db, lid, u)
+    lead.contact_person = value
+    db.commit()
+    return {"id": str(lead.id), "contact_person": lead.contact_person or ""}
+
+
+@router.get("/{lid}/files")
+def list_project_files(lid: UUID, db: Session = Depends(get_db), u: User = Depends(current_user)):
+    lead = _project_for_user(db, lid, u)
+    docs = (
+        db.query(LeadDocument)
+        .filter_by(lead_id=lead.id, document_type=PROJECT_DOC_TYPE)
+        .order_by(LeadDocument.uploaded_at.asc(), LeadDocument.id.asc())
+        .all()
+    )
+    return {"files": [_doc_dict(d) for d in docs]}
+
+
+@router.post("/{lid}/files")
+async def upload_project_file(
+    lid: UUID, file: UploadFile = File(...),
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    _require_admin(u)
+    lead = _project_for_user(db, lid, u)
+    max_bytes = max(1, settings.PROJECT_MAX_UPLOAD_MB) * 1024 * 1024
+    try:
+        path, size = await get_storage().save_stream(str(lid), file.filename, file, max_bytes)
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(413 if "too large" in msg.lower() else 400, msg)
+    doc = LeadDocument(
+        lead_id=lead.id, file_name=file.filename or "unnamed", stored_path=path,
+        content_type=file.content_type or "", size_bytes=size,
+        document_type=PROJECT_DOC_TYPE, uploaded_by=u.id,
+    )
+    db.add(doc)
+    db.commit()
+    db.refresh(doc)
+    return _doc_dict(doc)
+
+
+def _stored_file(doc: LeadDocument) -> Path:
+    root = Path(settings.STORAGE_DIR).resolve()
+    path = Path(doc.stored_path or "").resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(404, "File not found")
+    return path
+
+
+def _doc_for_lead(db: Session, lid: UUID, doc_id: UUID, u: User) -> LeadDocument:
+    lead = _project_for_user(db, lid, u)
+    doc = db.get(LeadDocument, doc_id)
+    if not doc or doc.lead_id != lead.id or doc.document_type != PROJECT_DOC_TYPE:
+        raise HTTPException(404, "File not found")
+    return doc
+
+
+@router.get("/{lid}/files/{doc_id}/content")
+def get_project_file_content(
+    lid: UUID, doc_id: UUID, download: str = "",
+    db: Session = Depends(get_db), u: User = Depends(current_user),
+):
+    doc = _doc_for_lead(db, lid, doc_id, u)
+    path = _stored_file(doc)
+    media_type = _media_type(doc)
+    if download in ("1", "true", "yes"):
+        return FileResponse(path, media_type=media_type, filename=doc.file_name)
+    safe_name = quote(os.path.basename(doc.file_name or "file"))
+    return FileResponse(
+        path, media_type=media_type,
+        headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+    )
+
+
+@router.delete("/{lid}/files/{doc_id}")
+def delete_project_file(
+    lid: UUID, doc_id: UUID,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    _require_admin(u)
+    doc = _doc_for_lead(db, lid, doc_id, u)
+    root = Path(settings.STORAGE_DIR).resolve()
+    path = Path(doc.stored_path or "").resolve()
+    db.delete(doc)
+    db.commit()
+    if path.is_relative_to(root):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.exception("Could not delete project file %s", doc_id)
+    return {"id": str(doc_id), "deleted": True}

@@ -41,7 +41,7 @@ def _snapshot(body: QuoteTemplateSaveIn) -> dict:
     data = body.model_dump(mode="json")
     data.pop("quotation_number", None)
     data.pop("template_id", None)
-    for key in ("to_name", "to_address", "subject", "introduction", "payment_terms", "delivery_period", "post_warranty"):
+    for key in ("to_name", "to_address", "subject", "introduction", "general_terms", "payment_terms", "delivery_period", "post_warranty"):
         data[key] = str(data.get(key) or "").strip()
     for opt in data.get("options") or []:
         opt["heading"] = str(opt.get("heading") or "").strip()
@@ -73,6 +73,7 @@ def _template_dict(record: QuotationTemplate) -> dict:
         "to_address": str(payload.get("to_address") or ""),
         "subject": str(payload.get("subject") or ""),
         "introduction": str(payload.get("introduction") or ""),
+        "general_terms": str(payload.get("general_terms") or ""),
         "payment_terms": str(payload.get("payment_terms") or ""),
         "delivery_period": str(payload.get("delivery_period") or ""),
         "post_warranty": str(payload.get("post_warranty") or ""),
