@@ -303,6 +303,7 @@ function ProjectCover({ project, isAdmin, onLogoChanged }: {
   const { url: logoUrl } = useProjectFileUrl(project.id, project.logo?.id || null);
   const [logoBusy, setLogoBusy] = useState(false);
   const [logoError, setLogoError] = useState('');
+  const [logoPreviewOpen, setLogoPreviewOpen] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const status = asStatus(project.project_status);
   const initials = String(project.customer_name || project.company_name || '?')
@@ -342,54 +343,88 @@ function ProjectCover({ project, isAdmin, onLogoChanged }: {
   };
 
   return (
-    <div className="relative h-40 shrink-0 overflow-hidden bg-gradient-to-br from-[#0e7490] via-graphite-700 to-graphite-900">
-      <div className="flex h-full flex-col items-center justify-center text-white">
-        <div className="relative">
-          <input
-            ref={logoInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => void onPickLogo(e.target.files)}
-          />
-          <button
-            type="button"
-            disabled={logoBusy || !isAdmin}
-            onClick={() => isAdmin && logoInputRef.current?.click()}
-            title={isAdmin ? 'Click to upload company logo' : undefined}
-            aria-label={isAdmin ? 'Upload company logo' : undefined}
-            className={`flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-white/15 text-2xl font-bold ring-2 ring-white/30 ${isAdmin ? 'cursor-pointer hover:ring-white/70 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/80' : ''}`}
-          >
-            {logoUrl ? (
-              <img src={logoUrl} alt={`${project.company_name || project.customer_name || 'Company'} logo`} className="h-full w-full bg-white object-contain" />
+    <>
+      <div className="relative h-40 shrink-0 overflow-hidden bg-gradient-to-br from-[#0e7490] via-graphite-700 to-graphite-900">
+        <div className="flex h-full flex-col items-center justify-center text-white">
+          <div className="group relative">
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => void onPickLogo(e.target.files)}
+            />
+            {isAdmin && logoUrl ? (
+              <button
+                type="button"
+                onClick={() => setLogoPreviewOpen(true)}
+                title="View company logo"
+                aria-label="View company logo"
+                className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-white/15 ring-2 ring-white/30 hover:ring-white/70 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/80"
+              >
+                <img src={logoUrl} alt={`${project.company_name || project.customer_name || 'Company'} logo`} className="h-full w-full bg-white object-cover" />
+              </button>
             ) : (
-              initials
+              <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-white/15 text-2xl font-bold ring-2 ring-white/30">
+                {logoUrl ? (
+                  <img src={logoUrl} alt={`${project.company_name || project.customer_name || 'Company'} logo`} className="h-full w-full bg-white object-cover" />
+                ) : (
+                  initials
+                )}
+              </div>
             )}
-          </button>
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={() => logoInputRef.current?.click()}
+                title="Upload / change company logo — square 256×256 px (JPG/PNG/WEBP/GIF) fills the circle"
+                aria-label="Upload / change company logo"
+                className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-white text-xs text-[#1e3a5f] shadow ring-1 ring-black/10 hover:bg-graphite-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-60"
+              >
+                {logoBusy ? '…' : '📷'}
+              </button>
+            )}
+            {isAdmin && logoUrl && !logoBusy && (
+              <button
+                type="button"
+                onClick={() => void removeLogo()}
+                title="Remove company logo"
+                aria-label="Remove company logo"
+                className="absolute -right-1.5 -top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-red-600 text-white opacity-0 shadow transition-opacity hover:bg-red-500 focus:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3" aria-hidden="true">
+                  <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5" />
+                </svg>
+              </button>
+            )}
+          </div>
           {isAdmin && (
-            <span className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-white text-xs text-[#1e3a5f] shadow ring-1 ring-black/10" aria-hidden="true">
-              {logoBusy ? '…' : '📷'}
-            </span>
+            <div className="mt-1.5 max-w-[85%] text-center text-[10px] leading-tight text-white/75">
+              Square 256×256 px logo fills the circle
+            </div>
           )}
-          {isAdmin && logoUrl && !logoBusy && (
-            <button
-              type="button"
-              onClick={() => void removeLogo()}
-              title="Remove company logo"
-              aria-label="Remove company logo"
-              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-600 text-xs font-bold text-white shadow hover:bg-red-500"
-            >
-              ×
-            </button>
-          )}
+          {project.company_name && <div className="mt-1.5 max-w-[80%] truncate text-xs uppercase tracking-widest text-white/70">{project.company_name}</div>}
+          {logoError && <div className="mt-1 max-w-[85%] truncate text-[11px] text-red-200" title={logoError}>{logoError}</div>}
         </div>
-        {project.company_name && <div className="mt-2 max-w-[80%] truncate text-xs uppercase tracking-widest text-white/70">{project.company_name}</div>}
-        {logoError && <div className="mt-1 max-w-[85%] truncate text-[11px] text-red-200" title={logoError}>{logoError}</div>}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/35 to-transparent" />
+        <span className="absolute left-3 top-3 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">{project.enquiry_number}</span>
+        <StatusPill status={status} className="absolute right-3 top-3" />
       </div>
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/35 to-transparent" />
-      <span className="absolute left-3 top-3 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">{project.enquiry_number}</span>
-      <StatusPill status={status} className="absolute right-3 top-3" />
-    </div>
+      <Modal
+        open={logoPreviewOpen && !!logoUrl}
+        onClose={() => setLogoPreviewOpen(false)}
+        title={`Company logo — ${project.company_name || project.customer_name || project.enquiry_number}`}
+      >
+        {logoUrl && (
+          <img
+            src={logoUrl}
+            alt={`${project.company_name || project.customer_name || 'Company'} logo`}
+            className="mx-auto max-h-[60vh] w-auto max-w-full rounded-lg bg-white object-contain"
+          />
+        )}
+      </Modal>
+    </>
   );
 }
 
