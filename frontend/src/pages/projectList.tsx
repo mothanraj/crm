@@ -9,6 +9,61 @@ import {
 const SIZE = 20;
 const ACCEPT = 'image/*,audio/*,.pdf,.xlsx';
 
+type ProjectStatus = 'ONGOING' | 'COMPLETED' | 'UNDER_AMC' | 'NOT_UNDER_AMC';
+
+const PROJECT_STATUSES: ProjectStatus[] = ['ONGOING', 'COMPLETED', 'UNDER_AMC', 'NOT_UNDER_AMC'];
+
+const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
+  ONGOING: 'OnGoing',
+  COMPLETED: 'Completed',
+  UNDER_AMC: 'Under AMC (Annual Maintenance Cost)',
+  NOT_UNDER_AMC: 'Not under AMC (Annual Maintenance Cost)',
+};
+
+const PROJECT_STATUS_SHORT: Record<ProjectStatus, string> = {
+  ONGOING: 'OnGoing',
+  COMPLETED: 'Completed',
+  UNDER_AMC: 'Under AMC',
+  NOT_UNDER_AMC: 'Not under AMC',
+};
+
+/** Coerce an unknown project_status to a known value (fallback ONGOING). */
+function asStatus(v: unknown): ProjectStatus {
+  return PROJECT_STATUSES.includes(v as ProjectStatus) ? (v as ProjectStatus) : 'ONGOING';
+}
+
+// Project configuration builder options.
+const MATRIX_PRESETS = ['2x2', '3x3', '4x4', '5x5', '6x6', '7x7', '8x8'];
+const GROUND_OPTIONS = ['Ground', 'Base'];
+const MAX_CONFIG_MAX = 12;
+
+/** Combine the builder's selections into a configuration string, e.g.
+ *  "3x3 Ground -5" or "3x3 Ground +6". The Max value is a single signed
+ *  number (negative or positive); a null Max omits it. Every part is
+ *  optional: blank fields are simply left out of the string. */
+function buildConfigurationString(
+  matrix: string, ground: string, max: number | null,
+): string {
+  const parts: string[] = [];
+  if (matrix) parts.push(matrix);
+  if (ground) parts.push(ground);
+  if (max !== null) parts.push(max < 0 ? `${max}` : `+${max}`);
+  return parts.join(' ');
+}
+
+/** Parse a blank-able Max field into a single signed number, or null when
+ *  empty/invalid. A leading "-" makes it negative; no sign (or "+") is positive. */
+function parseMaxField(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '-' || trimmed === '+') return null;
+  const negative = trimmed.startsWith('-');
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+  const n = Number(digits);
+  if (!Number.isSafeInteger(n) || n < 1 || n > MAX_CONFIG_MAX) return null;
+  return negative ? -n : n;
+}
+
 type AddProjectForm = {
   enquiry_number: string;
   enquiry_date: string;
@@ -19,8 +74,9 @@ type AddProjectForm = {
   number_of_cars: string;
   product_name: string;
   quotation_value: string;
-  project_status: 'ONGOING' | 'COMPLETED';
+  project_status: ProjectStatus;
   contact_person: string;
+  configurations: string[];
 };
 
 const emptyAddForm = (): AddProjectForm => ({
@@ -35,6 +91,7 @@ const emptyAddForm = (): AddProjectForm => ({
   quotation_value: '',
   project_status: 'ONGOING',
   contact_person: '',
+  configurations: [],
 });
 
 function fmtSize(bytes: any): string {
@@ -73,12 +130,165 @@ function useProjectFileUrl(leadId: string, fileId: string | null) {
   return { url, error };
 }
 
-function StatusPill({ completed, className = '' }: { completed: boolean; className?: string }) {
+function StatusPill({ status, className = '' }: { status: ProjectStatus; className?: string }) {
+  const style =
+    status === 'COMPLETED'
+      ? 'bg-green-100 text-green-800 ring-green-200'
+      : status === 'UNDER_AMC'
+        ? 'bg-blue-100 text-blue-800 ring-blue-200'
+        : status === 'NOT_UNDER_AMC'
+          ? 'bg-red-100 text-red-800 ring-red-200'
+          : 'bg-amber-100 text-amber-800 ring-amber-200';
+  const dot =
+    status === 'COMPLETED'
+      ? 'bg-green-600'
+      : status === 'UNDER_AMC'
+        ? 'bg-blue-600'
+        : status === 'NOT_UNDER_AMC'
+          ? 'bg-red-600'
+          : 'bg-amber-500';
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ring-1 ${completed ? 'bg-green-100 text-green-800 ring-green-200' : 'bg-amber-100 text-amber-800 ring-amber-200'} ${className}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${completed ? 'bg-green-600' : 'bg-amber-500'}`} />
-      {completed ? 'Completed' : 'OnGoing'}
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ring-1 ${style} ${className}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
+      {PROJECT_STATUS_SHORT[status]}
     </span>
+  );
+}
+
+/** Configuration builder controls: matrix (preset or custom), Ground/Base,
+ *  and an optional signed Max (a single negative or positive number).
+ *  Every field is optional — only what is filled in ends up in the string.
+ *  Clicking Add hands the combined configuration string to onAdd. */
+function ConfigurationBuilder({ onAdd, disabled }: { onAdd: (cfg: string) => void; disabled?: boolean }) {
+  const [matrix, setMatrix] = useState<string>('');
+  const [customMatrix, setCustomMatrix] = useState('');
+  const [ground, setGround] = useState('');
+  const [max, setMax] = useState('');
+
+  const matrixValue = matrix === 'Custom' ? customMatrix.trim() : matrix;
+
+  const configString = buildConfigurationString(matrixValue, ground, parseMaxField(max));
+  const canAdd = configString !== '';
+
+  const onAddClick = () => {
+    if (!canAdd || disabled) return;
+    onAdd(configString);
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-2 items-center">
+        <select
+          className="input !py-1 w-full"
+          value={matrix}
+          aria-label="Matrix"
+          onChange={(e) => setMatrix(e.target.value)}
+        >
+          <option value="">Matrix</option>
+          {MATRIX_PRESETS.map((m) => <option key={m} value={m}>{m}</option>)}
+          <option value="Custom">Custom…</option>
+        </select>
+        {matrix === 'Custom' ? (
+          <input
+            className="input !py-1 w-full"
+            placeholder="e.g. 3x4"
+            aria-label="Custom matrix"
+            value={customMatrix}
+            onChange={(e) => setCustomMatrix(e.target.value)}
+          />
+        ) : (
+          <div className="min-h-[32px]" />
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 items-center">
+        <select
+          className="input !py-1 w-full"
+          value={ground}
+          aria-label="Ground or Base"
+          onChange={(e) => setGround(e.target.value)}
+        >
+          <option value="">Ground / Base</option>
+          {GROUND_OPTIONS.map((g) => <option key={g} value={g}>{g}</option>)}
+        </select>
+        <label className="flex items-center gap-2 min-w-0">
+          <span className="shrink-0 text-xs text-graphite-600">Max</span>
+          <input
+            className="input !py-1 w-full"
+            type="text"
+            inputMode="numeric"
+            placeholder="Max"
+            aria-label="Maximum number"
+            value={max}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              const negative = raw.startsWith('-');
+              const digits = raw.replace(/\D/g, '');
+              if (!digits) {
+                setMax(negative ? '-' : '');
+              } else {
+                const n = Math.min(MAX_CONFIG_MAX, Number(digits));
+                setMax(negative ? `-${n}` : `${n}`);
+              }
+            }}
+          />
+        </label>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="btn-primary !py-1.5"
+          disabled={!canAdd || disabled}
+          onClick={onAddClick}
+        >
+          Add
+        </button>
+        {configString && (
+          <span className="min-w-0 truncate text-xs text-graphite-500" title={configString}>{configString}</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Configuration section for a project card: admins get the builder plus a
+ *  remove (×) per saved config; everyone sees the saved configs. */
+function ProjectConfigurationBlock({ project, isAdmin, onAddConfig, onRemoveConfig }: {
+  project: any;
+  isAdmin: boolean;
+  onAddConfig: (config: string) => void;
+  onRemoveConfig: (config: string) => void;
+}) {
+  const configs: string[] = project.configurations || [];
+  return (
+    <div className="mt-4 rounded-xl border border-graphite-200 bg-graphite-50/60 p-3">
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-graphite-500 mb-2">
+        Configuration
+      </div>
+      {isAdmin && <ConfigurationBuilder onAdd={onAddConfig} />}
+      {configs.length > 0 ? (
+        <ul className="mt-2 space-y-1">
+          {configs.map((c) => (
+            <li key={c} className="flex items-center justify-between gap-2 text-sm">
+              <span className="break-words">{c}</span>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="shrink-0 btn-danger !px-2 !py-1 text-xs"
+                  aria-label={`Remove configuration ${c}`}
+                  onClick={() => onRemoveConfig(c)}
+                >
+                  ×
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-graphite-400">No configuration yet</p>
+      )}
+    </div>
   );
 }
 
@@ -94,7 +304,7 @@ function ProjectCover({ project, isAdmin, onLogoChanged }: {
   const [logoBusy, setLogoBusy] = useState(false);
   const [logoError, setLogoError] = useState('');
   const logoInputRef = useRef<HTMLInputElement | null>(null);
-  const completed = (project.project_status || 'ONGOING') === 'COMPLETED';
+  const status = asStatus(project.project_status);
   const initials = String(project.customer_name || project.company_name || '?')
     .trim().split(/\s+/).map((w: string) => w[0]).slice(0, 2).join('').toUpperCase() || '?';
 
@@ -178,7 +388,7 @@ function ProjectCover({ project, isAdmin, onLogoChanged }: {
       </div>
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/35 to-transparent" />
       <span className="absolute left-3 top-3 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">{project.enquiry_number}</span>
-      <StatusPill completed={completed} className="absolute right-3 top-3" />
+      <StatusPill status={status} className="absolute right-3 top-3" />
     </div>
   );
 }
@@ -287,7 +497,12 @@ export function ProjectList() {
 
   const [items, setItems] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
-  const [summary, setSummary] = useState({ total: 0, ongoing: 0, completed: 0, total_value: 0, ongoing_value: 0, completed_value: 0 });
+  const [summary, setSummary] = useState({
+    total: 0, ongoing: 0, completed: 0,
+    under_amc: 0, not_under_amc: 0,
+    total_value: 0, ongoing_value: 0, completed_value: 0,
+    under_amc_value: 0, not_under_amc_value: 0,
+  });
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
@@ -329,7 +544,13 @@ export function ProjectList() {
         .then((r) => {
           setItems(r.data.items || []);
           setTotal(r.data.total ?? 0);
-          setSummary({ total: 0, ongoing: 0, completed: 0, total_value: 0, ongoing_value: 0, completed_value: 0, ...(r.data.summary || {}) });
+          setSummary({
+            total: 0, ongoing: 0, completed: 0,
+            under_amc: 0, not_under_amc: 0,
+            total_value: 0, ongoing_value: 0, completed_value: 0,
+            under_amc_value: 0, not_under_amc_value: 0,
+            ...(r.data.summary || {}),
+          });
           const pages = Math.max(1, Math.ceil((r.data.total ?? 0) / SIZE));
           if (page > pages) setPage(pages);
         })
@@ -376,6 +597,30 @@ export function ProjectList() {
       setError(apiErrorMessage(e, 'Could not update project status.'));
     } finally {
       setStatusBusyId('');
+    }
+  };
+
+  /** Optimistically add a configuration string to a project's list,
+   *  then persist via POST /projects/{id}/configuration. */
+  const addConfiguration = async (projectId: string, config: string) => {
+    setItems((current) => current.map((it) => it.id === projectId ? { ...it, configurations: [...(it.configurations || []), config] } : it));
+    try {
+      await api.post(`/projects/${projectId}/configuration`, { configuration: config });
+    } catch (e: any) {
+      setItems((current) => current.map((it) => it.id === projectId ? { ...it, configurations: (it.configurations || []).filter((c: string) => c !== config) } : it));
+      setError(apiErrorMessage(e, 'Could not add configuration.'));
+    }
+  };
+
+  /** Optimistically remove a configuration string from a project's list,
+   *  then persist via DELETE /projects/{id}/configuration?configuration=… */
+  const removeConfiguration = async (projectId: string, config: string) => {
+    setItems((current) => current.map((it) => it.id === projectId ? { ...it, configurations: (it.configurations || []).filter((c: string) => c !== config) } : it));
+    try {
+      await api.delete(`/projects/${projectId}/configuration`, { params: { configuration: config } });
+    } catch (e: any) {
+      setItems((current) => current.map((it) => it.id === projectId ? { ...it, configurations: [...(it.configurations || []), config] } : it));
+      setError(apiErrorMessage(e, 'Could not remove configuration.'));
     }
   };
 
@@ -436,6 +681,10 @@ export function ProjectList() {
     setAddForm((f) => ({ ...f, [key]: value }));
   };
 
+  const setAddConfigs = (cfgs: string[]) => {
+    setAddForm((f) => ({ ...f, configurations: cfgs }));
+  };
+
   const collectAddErrors = (f: AddProjectForm): string[] => {
     const errors: string[] = [];
     const phone = f.contact_number.trim();
@@ -465,8 +714,8 @@ export function ProjectList() {
     if (f.contact_person.trim().length > 500) {
       errors.push('Contact person text is too long (max 500 characters)');
     }
-    if (!['ONGOING', 'COMPLETED'].includes(f.project_status)) {
-      errors.push('Project status must be ONGOING or COMPLETED');
+    if (!PROJECT_STATUSES.includes(f.project_status)) {
+      errors.push('Project status must be one of: ONGOING, COMPLETED, UNDER_AMC, NOT_UNDER_AMC');
     }
     return errors;
   };
@@ -506,6 +755,7 @@ export function ProjectList() {
         quotation_value: addForm.quotation_value.trim() === '' ? null : Number(addForm.quotation_value.trim()),
         project_status: addForm.project_status,
         contact_person: addForm.contact_person.trim(),
+        configurations: addForm.configurations,
       };
       const { data } = await api.post('/projects', payload);
       let fileError = '';
@@ -547,11 +797,11 @@ export function ProjectList() {
   const pages = Math.max(1, Math.ceil(total / SIZE));
 
   return (
-    <div>
+    <div className="min-w-0">
       <PageHeader
         title="Project List"
         subtitle={isAdmin
-          ? 'Converted leads showcased as projects. Track OnGoing / Completed and attach project photos and audio.'
+          ? 'Converted leads showcased as projects. Track OnGoing / Completed / AMC (Under AMC or Not under AMC) and attach project photos and audio.'
           : 'All converted leads as projects (view only). Photos and audio uploaded by the admin appear here.'}
         actions={isAdmin ? (
           <button
@@ -576,11 +826,13 @@ export function ProjectList() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 mb-5">
+      <div className="grid min-w-0 grid-cols-1 items-stretch gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 2xl:grid-cols-6 mb-5">
         {([
           { key: '', label: 'Total Projects', value: summary.total, sub: 'Converted leads', icon: '📁', tone: 'slate' as const },
           { key: 'ONGOING', label: 'OnGoing', value: summary.ongoing, sub: `₹${moneyCell(summary.ongoing_value)} in progress`, icon: '⏳', tone: 'amber' as const },
           { key: 'COMPLETED', label: 'Completed', value: summary.completed, sub: `₹${moneyCell(summary.completed_value)} delivered`, icon: '🏆', tone: 'green' as const },
+          { key: 'UNDER_AMC', label: 'Under AMC', value: summary.under_amc, sub: `₹${moneyCell(summary.under_amc_value)} under AMC`, icon: '🛡️', tone: 'blue' as const },
+          { key: 'NOT_UNDER_AMC', label: 'Not under AMC', value: summary.not_under_amc, sub: `₹${moneyCell(summary.not_under_amc_value)} not under AMC`, icon: '🚫', tone: 'red' as const },
           { key: '', label: 'Total Project Value', value: `₹${moneyCell(summary.total_value)}`, sub: 'All converted projects', icon: '₹', tone: 'blue' as const },
         ]).map((kpi) => {
           const active = kpi.key !== '' && statusFilter === kpi.key;
@@ -590,7 +842,7 @@ export function ProjectList() {
               type="button"
               aria-pressed={kpi.key !== '' ? active : undefined}
               onClick={() => { if (kpi.key !== '') { setStatusFilter(active ? '' : kpi.key); setPage(1); } }}
-              className={`rounded-xl text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400 ${active ? 'ring-2 ring-brand-400' : ''} ${kpi.key !== '' ? 'cursor-pointer' : 'cursor-default'}`}
+              className={`block h-full w-full min-w-0 rounded-xl text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400 ${active ? 'ring-2 ring-brand-400' : ''} ${kpi.key !== '' ? 'cursor-pointer' : 'cursor-default'}`}
             >
               <KpiCard label={kpi.label} value={kpi.value} sub={kpi.sub} icon={kpi.icon} tone={kpi.tone} />
             </button>
@@ -598,18 +850,20 @@ export function ProjectList() {
         })}
       </div>
 
-      <div className="flex flex-col lg:flex-row lg:items-center gap-3 mb-4">
+      <div className="flex min-w-0 flex-col gap-3 mb-4 lg:flex-row lg:items-center">
         <input
           className="input flex-1 min-w-0 min-h-[44px]"
           placeholder="🔍 Search customer, company, phone, enquiry, location…"
           value={search}
           onChange={(e) => { setSearch(e.target.value); setPage(1); }}
         />
-        <div className="flex self-start rounded-full bg-graphite-100 p-1" role="group" aria-label="Filter by project status">
+        <div className="flex max-w-full self-start overflow-x-auto rounded-full bg-graphite-100 p-1" role="group" aria-label="Filter by project status">
           {([
             { value: '', label: `All (${summary.total})` },
             { value: 'ONGOING', label: `OnGoing (${summary.ongoing})` },
             { value: 'COMPLETED', label: `Completed (${summary.completed})` },
+            { value: 'UNDER_AMC', label: `Under AMC (${summary.under_amc})` },
+            { value: 'NOT_UNDER_AMC', label: `Not under AMC (${summary.not_under_amc})` },
           ]).map((opt) => (
             <button
               key={opt.value || 'ALL'}
@@ -630,6 +884,8 @@ export function ProjectList() {
           <span className="font-medium text-graphite-800">{total}</span> projects
           {statusFilter === 'ONGOING' && ' in progress'}
           {statusFilter === 'COMPLETED' && ' completed'}
+          {statusFilter === 'UNDER_AMC' && ' under AMC'}
+          {statusFilter === 'NOT_UNDER_AMC' && ' not under AMC'}
         </p>
       )}
 
@@ -663,24 +919,31 @@ export function ProjectList() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5 items-stretch">
           {items.map((p) => {
-            const completed = (p.project_status || 'ONGOING') === 'COMPLETED';
+            const status = asStatus(p.project_status);
             const cars = p.quantity_num ?? (p.quantity_raw || '—');
             return (
-              <article key={p.id} className="card group flex flex-col overflow-hidden rounded-2xl transition-shadow hover:shadow-lg">
+              <article key={p.id} className="card group flex h-full min-w-0 flex-col overflow-hidden rounded-2xl transition-shadow hover:shadow-lg">
                 <ProjectCover project={p} isAdmin={isAdmin} onLogoChanged={() => setRefreshKey((k) => k + 1)} />
-                <div className="flex flex-1 flex-col p-4 sm:p-5">
-                  <h3 className="break-words text-base font-bold text-graphite-900">{p.customer_name || '—'}</h3>
-                  {p.company_name && <p className="break-words text-sm text-graphite-600">{p.company_name}</p>}
-                  {(p.location || p.city) && <p className="break-words text-xs text-graphite-500">{p.location || p.city}</p>}
+                <div className="flex min-w-0 flex-1 flex-col p-4 sm:p-5">
+                  {/* Fixed heading space so the info panels align across cards in a row. */}
+                  <div className="min-w-0">
+                    <h3 className="min-h-12 break-words text-base font-bold leading-6 text-graphite-900">{p.customer_name || '—'}</h3>
+                    {p.company_name
+                      ? <p className="min-h-5 break-words text-sm leading-5 text-graphite-600">{p.company_name}</p>
+                      : <p className="min-h-5 text-sm leading-5" aria-hidden="true">&nbsp;</p>}
+                    {(p.location || p.city)
+                      ? <p className="min-h-4 break-words text-xs leading-4 text-graphite-500">{p.location || p.city}</p>
+                      : <p className="min-h-4 text-xs leading-4" aria-hidden="true">&nbsp;</p>}
+                  </div>
 
                   <div className="mt-4 space-y-2 rounded-xl bg-graphite-50 px-3 py-3 text-sm">
                     <div className="flex items-start justify-between gap-3">
                       <span className="shrink-0 text-graphite-500">📍 Location</span>
-                      <span className="text-right font-medium text-graphite-900 break-words">{p.city || p.location || '—'}</span>
+                      <span className="min-w-0 text-right font-medium text-graphite-900 break-words">{p.city || p.location || '—'}</span>
                     </div>
                     <div className="flex items-start justify-between gap-3">
                       <span className="shrink-0 text-graphite-500">🏭 Product</span>
-                      <span className="text-right font-medium text-graphite-900 break-words">{p.product_name || '—'}</span>
+                      <span className="min-w-0 text-right font-medium text-graphite-900 break-words">{p.product_name || '—'}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3">
                       <span className="shrink-0 text-graphite-500">🚗 No. of Cars</span>
@@ -689,7 +952,7 @@ export function ProjectList() {
                     <div className="flex items-start justify-between gap-3">
                       <span className="shrink-0 text-graphite-500">📞 Phone</span>
                       {p.contact_number
-                        ? <a href={`tel:${p.contact_number}`} className="text-right font-medium text-brand-700 hover:underline break-words">{p.contact_number}</a>
+                        ? <a href={`tel:${p.contact_number}`} className="min-w-0 text-right font-medium text-brand-700 hover:underline break-words">{p.contact_number}</a>
                         : <span className="text-graphite-900">—</span>}
                     </div>
                     {p.email && (
@@ -700,10 +963,10 @@ export function ProjectList() {
                     )}
                   </div>
 
-                  <div className="mt-4 flex items-end justify-between gap-3">
-                    <div>
+                  <div className="mt-4 flex min-w-0 items-end justify-between gap-3">
+                    <div className="min-w-0">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-graphite-500">Project Value</div>
-                      <div className="text-xl font-bold tabular-nums text-graphite-900">₹{moneyCell(p.quotation_value)}</div>
+                      <div className="break-words text-xl font-bold tabular-nums text-graphite-900">₹{moneyCell(p.quotation_value)}</div>
                     </div>
                     {p.is_added_project ? (
                       <span className="shrink-0 rounded-full bg-graphite-100 px-3 py-1 text-xs font-semibold text-graphite-600" title="Added directly as a project — not in Leads">
@@ -737,22 +1000,28 @@ export function ProjectList() {
                     )}
                   </div>
 
+                  <ProjectConfigurationBlock
+                    project={p}
+                    isAdmin={isAdmin}
+                    onAddConfig={(cfg) => void addConfiguration(p.id, cfg)}
+                    onRemoveConfig={(cfg) => void removeConfiguration(p.id, cfg)}
+                  />
+
                   <div className="mt-auto pt-4">
                     <div className="flex flex-col sm:flex-row gap-2">
                       <div className="flex-1">
                         {isAdmin ? (
                           <select
                             className="input !py-2 min-h-[44px] w-full min-w-[150px]"
-                            value={p.project_status || 'ONGOING'}
+                            value={status}
                             disabled={statusBusyId === p.id}
                             onChange={(e) => void changeProjectStatus(p, e.target.value)}
                             aria-label={`Project status for ${p.enquiry_number}`}
                           >
-                            <option value="ONGOING">OnGoing</option>
-                            <option value="COMPLETED">Completed</option>
+                            {PROJECT_STATUSES.map((s) => <option key={s} value={s}>{PROJECT_STATUS_LABELS[s]}</option>)}
                           </select>
                         ) : (
-                          <StatusPill completed={completed} className="w-full justify-center !py-2" />
+                          <StatusPill status={status} className="w-full justify-center !py-2" />
                         )}
                       </div>
                       <button type="button" className="btn-primary flex-1 whitespace-nowrap" onClick={() => openFiles(p)}>
@@ -789,7 +1058,7 @@ export function ProjectList() {
           <div>
             <p className="text-sm text-graphite-600 mb-3">
               {selected.enquiry_number} · {selected.company_name || ''} · {selected.product_name || ''} ·{' '}
-              <span className="font-medium">{(selected.project_status || 'ONGOING') === 'COMPLETED' ? 'Completed' : 'OnGoing'}</span>
+              <span className="font-medium">{PROJECT_STATUS_LABELS[asStatus(selected.project_status)]}</span>
             </p>
 
             {filesError && <p className="text-sm text-red-700 mb-3">{filesError}</p>}
@@ -919,10 +1188,14 @@ export function ProjectList() {
             ))}
             {addField('Project Status', (
               <select className="input w-full" value={addForm.project_status} onChange={(e) => setAdd('project_status', e.target.value)}>
-                <option value="ONGOING">OnGoing</option>
-                <option value="COMPLETED">Completed</option>
+                {PROJECT_STATUSES.map((s) => <option key={s} value={s}>{PROJECT_STATUS_LABELS[s]}</option>)}
               </select>
             ))}
+            {addField('Configuration', (
+              <ConfigurationBuilder
+                onAdd={(cfg) => setAddConfigs([...addForm.configurations, cfg])}
+              />
+            ), 'Pick matrix, ground/base and numbers, then Add to append a configuration.')}
             {addField('Contact Person', (
               <textarea
                 className="input w-full !py-2 text-sm"

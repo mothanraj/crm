@@ -116,7 +116,9 @@ def test_list_shows_only_active_converted_leads(env):
     }
     assert result["summary"] == {
         "total": 3, "ongoing": 2, "completed": 1,
+        "under_amc": 0, "not_under_amc": 0,
         "total_value": 150000, "ongoing_value": 0, "completed_value": 150000,
+        "under_amc_value": 0, "not_under_amc_value": 0,
     }
     by_id = {row["id"]: row for row in result["items"]}
     assert by_id[str(env["conv_emp1_completed"].id)]["project_status"] == "COMPLETED"
@@ -134,7 +136,9 @@ def test_list_employee_sees_all_projects(env):
     }
     assert mine["summary"] == {
         "total": 3, "ongoing": 2, "completed": 1,
+        "under_amc": 0, "not_under_amc": 0,
         "total_value": 150000, "ongoing_value": 0, "completed_value": 150000,
+        "under_amc_value": 0, "not_under_amc_value": 0,
     }
 
     completed = projects.list_projects(db=db, u=env["admin"], project_status="COMPLETED")
@@ -194,6 +198,97 @@ def test_project_status_change_admin_only(env):
             env["follow_emp1"].id, projects.ProjectStatusIn(project_status="COMPLETED"), db, env["admin"],
         )
     assert err.value.status_code == 404
+
+
+def test_project_status_amc_values(env):
+    db = env["db"]
+
+    # UNDER_AMC / NOT_UNDER_AMC are valid on create and status change.
+    out = projects.create_project(
+        _project_body(project_status="UNDER_AMC", contact_number="9123456780"), db, env["admin"],
+    )
+    assert out["project_status"] == "UNDER_AMC"
+
+    listed = projects.list_projects(db=db, u=env["admin"], project_status="UNDER_AMC")
+    assert out["id"] in _ids(listed)
+    assert listed["summary"]["under_amc"] == 1
+    assert listed["summary"]["under_amc_value"] == 2500000
+
+    lead = env["conv_emp2"]
+    out2 = projects.set_project_status(
+        lead.id, projects.ProjectStatusIn(project_status="NOT_UNDER_AMC"), db, env["admin"],
+    )
+    assert out2 == {"id": str(lead.id), "project_status": "NOT_UNDER_AMC"}
+
+    listed2 = projects.list_projects(db=db, u=env["admin"], project_status="NOT_UNDER_AMC")
+    assert str(lead.id) in _ids(listed2)
+
+    # Unknown statuses are still rejected.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_status(
+            lead.id, projects.ProjectStatusIn(project_status="AMC"), db, env["admin"],
+        )
+    assert err.value.status_code == 400
+    with pytest.raises(projects.HTTPException) as err:
+        projects.list_projects(db=db, u=env["admin"], project_status="AMC")
+    assert err.value.status_code == 400
+
+
+def test_project_configurations(env):
+    db = env["db"]
+    lead = env["conv_emp2"]
+    cfg = "3x3 Ground -6,-5,-4,-3,-2,-1,+1,+2,+3"
+
+    # Add via the API; duplicates are ignored.
+    out = projects.add_project_configuration(
+        lead.id, projects.ProjectConfigurationIn(configuration=cfg), db, env["admin"],
+    )
+    assert out["configurations"] == [cfg]
+
+    out = projects.add_project_configuration(
+        lead.id, projects.ProjectConfigurationIn(configuration=cfg), db, env["admin"],
+    )
+    assert out["configurations"] == [cfg]
+
+    # A second, different configuration is appended.
+    cfg2 = "2x2 Base -1,+1"
+    out = projects.add_project_configuration(
+        lead.id, projects.ProjectConfigurationIn(configuration=cfg2), db, env["admin"],
+    )
+    assert out["configurations"] == [cfg, cfg2]
+
+    # The list is exposed on the project dict.
+    listed = projects.list_projects(db=db, u=env["admin"])
+    item = next(i for i in listed["items"] if i["id"] == str(lead.id))
+    assert item["configurations"] == [cfg, cfg2]
+
+    # Remove one configuration.
+    out = projects.remove_project_configuration(lead.id, cfg, db, env["admin"])
+    assert out["configurations"] == [cfg2]
+
+    # Unknown config -> 404; blank config -> 400.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.remove_project_configuration(lead.id, cfg, db, env["admin"])
+    assert err.value.status_code == 404
+    with pytest.raises(projects.HTTPException) as err:
+        projects.add_project_configuration(
+            lead.id, projects.ProjectConfigurationIn(configuration="  "), db, env["admin"],
+        )
+    assert err.value.status_code == 400
+
+    # Mutations are admin-only.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.add_project_configuration(
+            lead.id, projects.ProjectConfigurationIn(configuration=cfg2), db, env["emp1"],
+        )
+    assert err.value.status_code == 403
+
+    # create_project accepts an initial configurations list.
+    created = projects.create_project(
+        _project_body(contact_number="9123456780", configurations=[cfg]),
+        db, env["admin"],
+    )
+    assert created["configurations"] == [cfg]
 
 
 def test_contact_person_save_and_search(env):

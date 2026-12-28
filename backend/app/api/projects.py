@@ -1,14 +1,16 @@
 """Project List: converted leads presented as projects (admin sidebar).
 
 A project is a lead whose *current* status is "Converted" (and is_active).
-Each project carries a ``project_status`` of ONGOING/COMPLETED that only an
-admin may change, plus image/audio files (stored as LeadDocument rows with
+Each project carries a ``project_status`` of ONGOING/COMPLETED/UNDER_AMC/
+NOT_UNDER_AMC that only an admin may change, plus image/audio files (stored
+as LeadDocument rows with
 document_type="ProjectMedia", streamed to disk under storage/projects/).
 
 Employees see the same full project list as admins but are view-only:
 every upload, delete, status change and contact-person edit is admin-only
 and enforced here from the JWT role, not from anything the client sends.
 """
+import json
 import logging
 import mimetypes
 import os
@@ -19,7 +21,7 @@ from urllib.parse import quote
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_
@@ -44,7 +46,8 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 STATUS_CONVERTED = "Converted"
-PROJECT_STATUSES = ("ONGOING", "COMPLETED")
+PROJECT_STATUSES = ("ONGOING", "COMPLETED", "UNDER_AMC", "NOT_UNDER_AMC")
+PROJECT_STATUS_ERROR = "Project status must be one of: " + ", ".join(PROJECT_STATUSES)
 PROJECT_DOC_TYPE = "ProjectMedia"
 PROJECT_LOGO_DOC_TYPE = "CompanyLogo"
 LOGO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
@@ -67,6 +70,23 @@ def _money_str(v) -> str | None:
 
 def _escape_like(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _parse_configurations(raw: str | None) -> list[str]:
+    """Decode the JSON-array Text column into a list of config strings."""
+    if not raw:
+        return []
+    try:
+        val = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if isinstance(val, list):
+        return [str(item) for item in val]
+    return []
+
+
+def _serialize_configurations(configs: list[str]) -> str:
+    return json.dumps(configs)
 
 
 def _role_name(u: User) -> str | None:
@@ -175,6 +195,7 @@ def list_projects(
                 Lead.city.ilike(like, escape="\\"),
                 Lead.location.ilike(like, escape="\\"),
                 Lead.contact_person.ilike(like, escape="\\"),
+                Lead.configurations.ilike(like, escape="\\"),
             ))
         if apply_status and status_filter:
             q = q.filter(Lead.project_status == status_filter)
@@ -185,7 +206,9 @@ def list_projects(
     summary_q = scoped(apply_search=True, apply_status=False)
     summary = {
         "total": 0, "ongoing": 0, "completed": 0,
+        "under_amc": 0, "not_under_amc": 0,
         "total_value": 0, "ongoing_value": 0, "completed_value": 0,
+        "under_amc_value": 0, "not_under_amc_value": 0,
     }
     value_rows = (
         summary_q.with_entities(
@@ -200,9 +223,16 @@ def list_projects(
         amount = int(round(float(val or 0)))
         summary["total"] += count
         summary["total_value"] += amount
-        if (st or "ONGOING") == "COMPLETED":
+        key = (st or "ONGOING")
+        if key == "COMPLETED":
             summary["completed"] += count
             summary["completed_value"] += amount
+        elif key == "UNDER_AMC":
+            summary["under_amc"] += count
+            summary["under_amc_value"] += amount
+        elif key == "NOT_UNDER_AMC":
+            summary["not_under_amc"] += count
+            summary["not_under_amc_value"] += amount
         else:
             summary["ongoing"] += count
             summary["ongoing_value"] += amount
@@ -289,6 +319,7 @@ def _project_dict(r: Lead, products: dict, sources: dict, employees: dict, conve
         "project_status": getattr(r, "project_status", None) or "ONGOING",
         "is_added_project": bool(getattr(r, "is_added_project", False)),
         "contact_person": getattr(r, "contact_person", "") or "",
+        "configurations": _parse_configurations(getattr(r, "configurations", None)),
         "primary_employee_id": str(r.primary_employee_id) if r.primary_employee_id else None,
         "primary_employee_name": employees.get(r.primary_employee_id, ""),
         "converted_at": at.isoformat() if at else None,
@@ -314,6 +345,7 @@ class ProjectCreate(BaseModel):
     quotation_value: Decimal | None = None
     project_status: str = "ONGOING"
     contact_person: str = ""
+    configurations: list[str] | None = None
 
 
 @router.post("")
@@ -366,10 +398,15 @@ def create_project(
             errors.append("You have entered wrong Enquiry no — already exists")
 
     if project_status not in PROJECT_STATUSES:
-        errors.append("Project status must be ONGOING or COMPLETED")
+        errors.append(PROJECT_STATUS_ERROR)
     contact_person = (body.contact_person or "").strip()
     if len(contact_person) > 500:
         errors.append("Contact person text is too long (max 500 characters)")
+    configs = list(body.configurations or [])
+    for c in configs:
+        if not isinstance(c, str) or not c.strip():
+            errors.append("Each project configuration must be a non-empty string")
+            break
 
     quotation_value = None
     if body.quotation_value is not None:
@@ -413,6 +450,7 @@ def create_project(
         project_status=project_status,
         is_added_project=True,
         contact_person=contact_person,
+        configurations=_serialize_configurations(configs),
         created_by=u.id,
     )
     stop_followup_sla(lead)
@@ -446,7 +484,7 @@ def set_project_status(
     _require_admin(u)
     value = (body.project_status or "").strip().upper()
     if value not in PROJECT_STATUSES:
-        raise HTTPException(400, "Project status must be ONGOING or COMPLETED")
+        raise HTTPException(400, PROJECT_STATUS_ERROR)
     lead = _project_for_user(db, lid, u)
     lead.project_status = value
     db.commit()
@@ -476,6 +514,55 @@ def set_contact_person(
     lead.contact_person = value
     db.commit()
     return {"id": str(lead.id), "contact_person": lead.contact_person or ""}
+
+
+class ProjectConfigurationIn(BaseModel):
+    configuration: str
+
+
+@router.post("/{lid}/configuration")
+def add_project_configuration(
+    lid: UUID, body: ProjectConfigurationIn,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Append a configuration string to a project's list (admin only).
+
+    The frontend combines the selected matrix / ground-base / number toggles
+    into a single string (e.g. "3x3 Ground -6,-5,-4,-3,-2,-1,+1,+2,+3")
+    and posts it here; duplicates are ignored.
+    """
+    _require_admin(u)
+    config = (body.configuration or "").strip()
+    if not config:
+        raise HTTPException(400, "Configuration must not be empty")
+    lead = _project_for_user(db, lid, u)
+    configs = _parse_configurations(getattr(lead, "configurations", None))
+    if config not in configs:
+        configs.append(config)
+    lead.configurations = _serialize_configurations(configs)
+    db.commit()
+    db.refresh(lead)
+    return {"id": str(lead.id), "configurations": _parse_configurations(lead.configurations)}
+
+
+@router.delete("/{lid}/configuration")
+def remove_project_configuration(
+    lid: UUID, configuration: str = Query(...),
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Remove a configuration string from a project's list (admin only)."""
+    _require_admin(u)
+    config = (configuration or "").strip()
+    if not config:
+        raise HTTPException(400, "Configuration must not be empty")
+    lead = _project_for_user(db, lid, u)
+    configs = _parse_configurations(getattr(lead, "configurations", None))
+    if config not in configs:
+        raise HTTPException(404, "Configuration not found")
+    configs = [c for c in configs if c != config]
+    lead.configurations = _serialize_configurations(configs)
+    db.commit()
+    return {"id": str(lead.id), "configurations": configs}
 
 
 @router.get("/{lid}/files")

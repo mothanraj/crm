@@ -207,13 +207,14 @@ export function KpiCard({ label, value, sub, tone = 'slate', icon }: { label: st
     blue: 'bg-brand-400 text-signalink',
   };
   return (
-    <div className="card p-5 flex items-start gap-4">
-      {icon && <div className={`w-10 h-10 rounded-lg flex items-center justify-center text-lg ${tones[tone]}`}>{icon}</div>}
-      <div className="min-w-0">
-        <div className="text-xs font-medium uppercase tracking-wider text-graphite-500">{label}</div>
-        <div className="text-2xl font-bold text-graphite-900 mt-1">{value}</div>
-        {sub && <div className="text-xs text-graphite-400 mt-0.5">{sub}</div>}
+    <div className="card flex h-full w-full min-w-0 flex-col p-4">
+      <div className="flex min-w-0 items-start gap-3">
+        {icon && <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-lg ${tones[tone]}`}>{icon}</div>}
+        {/* Reserve two label lines so values align in every tile of a row. */}
+        <div className="min-h-10 min-w-0 break-words text-xs font-medium uppercase leading-5 tracking-wider text-graphite-500">{label}</div>
       </div>
+      <div className="mt-2 min-w-0 break-words text-xl font-bold tabular-nums leading-snug text-graphite-900">{value}</div>
+      {sub && <div className="mt-0.5 min-w-0 break-words text-xs leading-snug text-graphite-400">{sub}</div>}
     </div>
   );
 }
