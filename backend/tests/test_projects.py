@@ -667,6 +667,50 @@ def test_added_project_excluded_from_all_lead_views(env):
     assert err.value.status_code == 404
 
 
+def test_delete_added_project_admin_only_with_file_cleanup(env):
+    db = env["db"]
+    created = projects.create_project(_project_body(contact_number="9123456784"), db, env["admin"])
+    pid = UUID(created["id"])
+
+    media = asyncio.run(projects.upload_project_file(
+        pid, FakeUpload("photo.jpg", b"\xff\xd8photo", "image/jpeg"), db, env["admin"],
+    ))
+    logo = asyncio.run(projects.upload_company_logo(
+        pid, FakeUpload("logo.png", b"\x89PNG", "image/png"), db, env["admin"],
+    ))
+    media_path = Path(db.get(LeadDocument, UUID(media["id"])).stored_path)
+    logo_path = Path(db.get(LeadDocument, UUID(logo["id"])).stored_path)
+    assert media_path.is_file() and logo_path.is_file()
+    assert projects.list_projects(db=db, u=env["admin"])["total"] == 4
+
+    # Employees cannot delete an added project.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.delete_added_project(pid, db, env["emp1"])
+    assert err.value.status_code == 403
+
+    # CRM-converted leads cannot be deleted through this endpoint.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.delete_added_project(env["conv_emp2"].id, db, env["admin"])
+    assert err.value.status_code == 404
+    assert db.get(Lead, env["conv_emp2"].id).is_active is True
+
+    out = projects.delete_added_project(pid, db, env["admin"])
+    assert out == {"id": str(pid), "deleted": True}
+    assert db.get(Lead, pid).is_active is False
+    assert db.query(LeadDocument).filter_by(lead_id=pid).count() == 0
+    assert not media_path.exists() and not logo_path.exists()
+    listed = projects.list_projects(db=db, u=env["admin"])
+    assert str(pid) not in _ids(listed)
+    assert listed["total"] == 3
+    assert listed["summary"]["total"] == 3
+    assert listed["summary"]["total_value"] == 150000
+
+    # A second delete of the same project is a 404.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.delete_added_project(pid, db, env["admin"])
+    assert err.value.status_code == 404
+
+
 def test_backfill_marks_legacy_added_projects(env):
     import importlib.util
     from alembic.migration import MigrationContext

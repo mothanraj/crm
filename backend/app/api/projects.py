@@ -565,6 +565,38 @@ def remove_project_configuration(
     return {"id": str(lead.id), "configurations": configs}
 
 
+@router.delete("/{lid}")
+def delete_added_project(
+    lid: UUID,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Soft-delete a project created via Add Project (admin only).
+
+    Only is_added_project=True rows may be removed here so CRM-converted
+    leads stay intact. Associated media/logo files are deleted from storage
+    and the database before the lead is deactivated.
+    """
+    _require_admin(u)
+    lead = _project_for_user(db, lid, u)
+    if not lead.is_added_project:
+        raise HTTPException(404, "Added project not found")
+    docs = (
+        db.query(LeadDocument)
+        .filter(
+            LeadDocument.lead_id == lead.id,
+            LeadDocument.document_type.in_((PROJECT_DOC_TYPE, PROJECT_LOGO_DOC_TYPE)),
+        )
+        .all()
+    )
+    for doc in docs:
+        _delete_stored_path(doc.stored_path)
+        db.delete(doc)
+    lead.is_active = False
+    db.commit()
+    live.bump()
+    return {"id": str(lid), "deleted": True}
+
+
 @router.get("/{lid}/files")
 def list_project_files(lid: UUID, db: Session = Depends(get_db), u: User = Depends(current_user)):
     lead = _project_for_user(db, lid, u)

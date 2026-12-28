@@ -510,8 +510,12 @@ export function ProjectList() {
   const [error, setError] = useState('');
   const [statusBusyId, setStatusBusyId] = useState('');
   const [contactBusy, setContactBusy] = useState('');
-  // Value each contact-person input held on focus, so blur only saves on change.
-  const contactFocusRef = useRef<Record<string, string>>({});
+  // Which project's Contact Person is being edited (admin only), plus the
+  // draft text for that project.
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+  const [contactDrafts, setContactDrafts] = useState<Record<string, string>>({});
+  const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<string | null>(null);
+  const [deletingProjectId, setDeletingProjectId] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
 
   const [selected, setSelected] = useState<any>(null);
@@ -624,31 +628,70 @@ export function ProjectList() {
     }
   };
 
+  /** Delete an admin-added project after inline confirmation. */
+  const deleteAddedProject = async (project: any) => {
+    setDeletingProjectId(project.id);
+    setError('');
+    try {
+      await api.delete(`/projects/${project.id}`);
+      setItems((current) => current.filter((it) => it.id !== project.id));
+      setConfirmDeleteProjectId(null);
+      setRefreshKey((k) => k + 1);
+    } catch (e: any) {
+      setError(apiErrorMessage(e, 'Could not delete this added project.'));
+      setConfirmDeleteProjectId(null);
+    } finally {
+      setDeletingProjectId('');
+    }
+  };
+
   const setContactLocal = (projectId: string, value: string) =>
     setItems((current) => current.map((it) => (it.id === projectId ? { ...it, contact_person: value } : it)));
 
-  /** Save the free-text contact person on blur. Restores the focused value
-   *  and shows the server error if the save fails. */
-  const saveContactField = async (project: any, rawValue: string) => {
+  /** Persist the free-text contact person for a project (admin only).
+   *  Returns true when saved; shows the server error on failure. */
+  const persistContactPerson = async (project: any, value: string): Promise<boolean> => {
     const key = `${project.id}:contact_person`;
-    const previous = contactFocusRef.current[key] ?? '';
-    const value = rawValue.trim();
-    if (value === previous.trim()) {
-      setContactLocal(project.id, value);
-      return;
-    }
     setContactBusy(key);
     setError('');
     try {
       const r = await api.patch(`/projects/${project.id}/contact-person`, { contact_person: value });
       setContactLocal(project.id, r.data.contact_person ?? value);
-      contactFocusRef.current[key] = r.data.contact_person ?? value;
+      return true;
     } catch (e: any) {
-      setContactLocal(project.id, previous);
       setError(apiErrorMessage(e, 'Could not save contact person details.'));
+      return false;
     } finally {
       setContactBusy('');
     }
+  };
+
+  /** Start editing a project's Contact Person: seed the draft from the
+   *  stored value and switch that card into edit mode. */
+  const startEditContact = (project: any) => {
+    setContactDrafts((cur) => ({ ...cur, [project.id]: project.contact_person || '' }));
+    setEditingContactId(project.id);
+  };
+
+  /** Cancel editing: hide the editor and show the stored value again. */
+  const cancelEditContact = () => {
+    setEditingContactId(null);
+  };
+
+  /** Save a Contact Person edit. Leaves edit mode only when the draft
+   *  actually changed and was saved; on failure the editor stays open. */
+  const saveContactEdit = async (project: any) => {
+    const draft = (contactDrafts[project.id] ?? project.contact_person ?? '').trim();
+    if (draft.length > 500) {
+      setError('Contact person text is too long (max 500 characters)');
+      return;
+    }
+    if (draft !== (project.contact_person || '').trim()) {
+      const ok = await persistContactPerson(project, draft);
+      if (ok) setEditingContactId(null);
+      return;
+    }
+    setEditingContactId(null);
   };
 
   const onPickFiles = async (picked: FileList | null) => {
@@ -969,30 +1012,91 @@ export function ProjectList() {
                       <div className="break-words text-xl font-bold tabular-nums text-graphite-900">₹{moneyCell(p.quotation_value)}</div>
                     </div>
                     {p.is_added_project ? (
-                      <span className="shrink-0 rounded-full bg-graphite-100 px-3 py-1 text-xs font-semibold text-graphite-600" title="Added directly as a project — not in Leads">
-                        Added project
-                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="rounded-full bg-graphite-100 px-3 py-1 text-xs font-semibold text-graphite-600" title="Added directly as a project — not in Leads">
+                          Added project
+                        </span>
+                        {isAdmin && (
+                          confirmDeleteProjectId === p.id ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                className="btn-danger !px-3 !py-1.5 text-xs"
+                                disabled={deletingProjectId === p.id}
+                                onClick={() => void deleteAddedProject(p)}
+                              >
+                                {deletingProjectId === p.id ? 'Deleting…' : 'Confirm delete'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-secondary !px-3 !py-1.5 text-xs"
+                                disabled={deletingProjectId === p.id}
+                                onClick={() => setConfirmDeleteProjectId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-danger !px-3 !py-1.5 text-xs"
+                              onClick={() => setConfirmDeleteProjectId(p.id)}
+                            >
+                              Delete
+                            </button>
+                          )
+                        )}
+                      </div>
                     ) : (
                       <Link to={`/leads/${p.id}`} className="shrink-0 text-sm font-medium text-brand-700 hover:underline">View lead →</Link>
                     )}
                   </div>
 
                   <div className="mt-4 rounded-xl border border-graphite-200 bg-graphite-50/60 p-3">
-                    <label htmlFor={`contact-${p.id}`} className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-graphite-500">
-                      Contact Person
-                    </label>
-                    {isAdmin ? (
-                      <textarea
-                        id={`contact-${p.id}`}
-                        rows={2}
-                        className="input !py-2 w-full bg-white text-sm"
-                        placeholder="Type contact person name, phone or email…"
-                        value={p.contact_person || ''}
-                        disabled={contactBusy === `${p.id}:contact_person`}
-                        onFocus={(e) => { contactFocusRef.current[`${p.id}:contact_person`] = e.target.value; }}
-                        onChange={(e) => setContactLocal(p.id, e.target.value)}
-                        onBlur={(e) => void saveContactField(p, e.target.value)}
-                      />
+                    <div className="mb-1.5 flex items-center justify-between gap-3">
+                      <label htmlFor={`contact-${p.id}`} className="block text-[11px] font-semibold uppercase tracking-wider text-graphite-500">
+                        Contact Person
+                      </label>
+                      {isAdmin && editingContactId !== p.id && (
+                        <button
+                          type="button"
+                          className="btn-secondary !px-3 !py-1.5 text-xs"
+                          onClick={() => startEditContact(p)}
+                        >
+                          Edit
+                        </button>
+                      )}
+                    </div>
+                    {editingContactId === p.id ? (
+                      <div>
+                        <textarea
+                          id={`contact-${p.id}`}
+                          rows={2}
+                          className="input !py-2 w-full bg-white text-sm"
+                          placeholder="Type contact person name, phone or email…"
+                          value={contactDrafts[p.id] ?? p.contact_person ?? ''}
+                          disabled={contactBusy === `${p.id}:contact_person`}
+                          onChange={(e) => setContactDrafts((cur) => ({ ...cur, [p.id]: e.target.value }))}
+                        />
+                        <div className="mt-2 flex items-center gap-2">
+                          <button
+                            type="button"
+                            className="btn-primary !px-4 !py-1.5 text-sm"
+                            disabled={contactBusy === `${p.id}:contact_person`}
+                            onClick={() => void saveContactEdit(p)}
+                          >
+                            {contactBusy === `${p.id}:contact_person` ? 'Saving…' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary !px-4 !py-1.5 text-sm"
+                            disabled={contactBusy === `${p.id}:contact_person`}
+                            onClick={() => cancelEditContact()}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
                     ) : p.contact_person ? (
                       <p className="whitespace-pre-line break-words text-sm text-graphite-800">{p.contact_person}</p>
                     ) : (
