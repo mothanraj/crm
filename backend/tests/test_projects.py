@@ -2,10 +2,12 @@
 employee view of own projects only, streamed image/audio files."""
 import asyncio
 from datetime import date, timedelta
+from io import BytesIO
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
+import openpyxl
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -17,6 +19,7 @@ from app.models import (
     LeadStatus, LeadStatusHistory, Notification, Product, ProductAlias, Quotation,
     Role, SiteVisit, User,
 )
+from app.services.project_export import HEADERS, build_project_excel, build_project_pdf
 from app.utils.storage import LocalStorage
 
 
@@ -116,12 +119,14 @@ def test_list_shows_only_active_converted_leads(env):
     }
     assert result["summary"] == {
         "total": 3, "ongoing": 2, "completed": 1,
-        "under_amc": 0, "not_under_amc": 0,
+        "under_amc": 0, "not_under_amc": 1,
         "total_value": 150000, "ongoing_value": 0, "completed_value": 150000,
-        "under_amc_value": 0, "not_under_amc_value": 0,
+        "under_amc_value": 0, "not_under_amc_value": 150000,
     }
     by_id = {row["id"]: row for row in result["items"]}
     assert by_id[str(env["conv_emp1_completed"].id)]["project_status"] == "COMPLETED"
+    assert by_id[str(env["conv_emp1_completed"].id)]["amc_status"] == "NOT_UNDER_AMC"
+    assert by_id[str(env["conv_emp2"].id)]["amc_status"] == "NOT_UNDER_AMC"
     # New projects default to ONGOING.
     assert by_id[str(env["conv_emp2"].id)]["project_status"] == "ONGOING"
     assert by_id[str(env["conv_emp2"].id)]["primary_employee_name"] == "Emp Two"
@@ -136,9 +141,9 @@ def test_list_employee_sees_all_projects(env):
     }
     assert mine["summary"] == {
         "total": 3, "ongoing": 2, "completed": 1,
-        "under_amc": 0, "not_under_amc": 0,
+        "under_amc": 0, "not_under_amc": 1,
         "total_value": 150000, "ongoing_value": 0, "completed_value": 150000,
-        "under_amc_value": 0, "not_under_amc_value": 0,
+        "under_amc_value": 0, "not_under_amc_value": 150000,
     }
 
     completed = projects.list_projects(db=db, u=env["admin"], project_status="COMPLETED")
@@ -177,8 +182,13 @@ def test_project_status_change_admin_only(env):
     out = projects.set_project_status(
         lead.id, projects.ProjectStatusIn(project_status="completed"), db, env["admin"],
     )
-    assert out == {"id": str(lead.id), "project_status": "COMPLETED"}
+    assert out["id"] == str(lead.id)
+    assert out["project_status"] == "COMPLETED"
+    # Completing a project starts a 1-year Under AMC term automatically.
+    assert out["amc_status"] == "UNDER_AMC"
+    assert out["amc_end_date"] == str(projects._plus_one_year(projects._today()))
     assert db.get(Lead, lead.id).project_status == "COMPLETED"
+    assert db.get(Lead, lead.id).amc_status == "UNDER_AMC"
 
     with pytest.raises(projects.HTTPException) as err:
         projects.set_project_status(
@@ -200,38 +210,120 @@ def test_project_status_change_admin_only(env):
     assert err.value.status_code == 404
 
 
-def test_project_status_amc_values(env):
+def test_progress_and_amc_are_separate_terms(env):
     db = env["db"]
+    lead = env["conv_emp1_completed"]  # already Completed, AMC Not by default
 
-    # UNDER_AMC / NOT_UNDER_AMC are valid on create and status change.
-    out = projects.create_project(
-        _project_body(project_status="UNDER_AMC", contact_number="9123456780"), db, env["admin"],
-    )
-    assert out["project_status"] == "UNDER_AMC"
-
-    listed = projects.list_projects(db=db, u=env["admin"], project_status="UNDER_AMC")
-    assert out["id"] in _ids(listed)
-    assert listed["summary"]["under_amc"] == 1
-    assert listed["summary"]["under_amc_value"] == 2500000
-
-    lead = env["conv_emp2"]
-    out2 = projects.set_project_status(
-        lead.id, projects.ProjectStatusIn(project_status="NOT_UNDER_AMC"), db, env["admin"],
-    )
-    assert out2 == {"id": str(lead.id), "project_status": "NOT_UNDER_AMC"}
-
-    listed2 = projects.list_projects(db=db, u=env["admin"], project_status="NOT_UNDER_AMC")
-    assert str(lead.id) in _ids(listed2)
-
-    # Unknown statuses are still rejected.
+    # Progress no longer accepts AMC values anywhere.
+    count = db.query(Lead).count()
     with pytest.raises(projects.HTTPException) as err:
-        projects.set_project_status(
-            lead.id, projects.ProjectStatusIn(project_status="AMC"), db, env["admin"],
+        projects.create_project(
+            _project_body(project_status="UNDER_AMC", contact_number="9123456780"), db, env["admin"],
         )
     assert err.value.status_code == 400
+    assert db.query(Lead).count() == count
     with pytest.raises(projects.HTTPException) as err:
-        projects.list_projects(db=db, u=env["admin"], project_status="AMC")
+        projects.list_projects(db=db, u=env["admin"], project_status="UNDER_AMC")
     assert err.value.status_code == 400
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_status(
+            lead.id, projects.ProjectStatusIn(project_status="NOT_UNDER_AMC"), db, env["admin"],
+        )
+    assert err.value.status_code == 400
+
+    # Manual Under AMC with a custom expiry date.
+    custom_end = projects._today() + timedelta(days=400)
+    out = projects.set_project_amc(
+        lead.id,
+        projects.ProjectAmcIn(amc_status="under_amc", amc_end_date=custom_end),
+        db, env["admin"],
+    )
+    assert out == {
+        "id": str(lead.id), "amc_status": "UNDER_AMC",
+        "amc_end_date": str(custom_end),
+    }
+    listed = projects.list_projects(db=db, u=env["admin"], amc_status="UNDER_AMC")
+    assert str(lead.id) in _ids(listed)
+    assert listed["summary"]["under_amc"] == 1
+    assert listed["summary"]["under_amc_value"] == 150000
+    assert listed["summary"]["not_under_amc"] == 0
+
+    # A past expiry date is rejected and changes nothing.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_amc(
+            lead.id,
+            projects.ProjectAmcIn(
+                amc_status="UNDER_AMC",
+                amc_end_date=projects._today() - timedelta(days=1),
+            ),
+            db, env["admin"],
+        )
+    assert err.value.status_code == 400
+    assert db.get(Lead, lead.id).amc_end_date == custom_end
+
+    # Employees cannot change AMC (view-only Project List).
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_amc(
+            lead.id, projects.ProjectAmcIn(amc_status="NOT_UNDER_AMC"), db, env["emp1"],
+        )
+    assert err.value.status_code == 403
+
+    # Unknown AMC values are rejected.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_amc(
+            lead.id, projects.ProjectAmcIn(amc_status="AMC"), db, env["admin"],
+        )
+    assert err.value.status_code == 400
+
+    # Blank expiry defaults to a fresh 1-year term; Not under AMC clears it.
+    projects.set_project_amc(
+        lead.id, projects.ProjectAmcIn(amc_status="NOT_UNDER_AMC"), db, env["admin"],
+    )
+    stored = db.get(Lead, lead.id)
+    assert (stored.amc_status, stored.amc_end_date) == ("NOT_UNDER_AMC", None)
+    out = projects.set_project_amc(
+        lead.id, projects.ProjectAmcIn(amc_status="UNDER_AMC"), db, env["admin"],
+    )
+    assert out["amc_end_date"] == str(projects._plus_one_year(projects._today()))
+
+    # An expired term behaves as Not under AMC everywhere, while the
+    # project itself stays Completed.
+    stored.amc_end_date = projects._today() - timedelta(days=1)
+    db.commit()
+    listed = projects.list_projects(db=db, u=env["admin"])
+    item = [i for i in listed["items"] if i["id"] == str(lead.id)][0]
+    assert item["project_status"] == "COMPLETED"
+    assert item["amc_status"] == "NOT_UNDER_AMC"
+    assert listed["summary"]["under_amc"] == 0
+    assert listed["summary"]["not_under_amc"] == 1
+    under = projects.list_projects(db=db, u=env["admin"], amc_status="UNDER_AMC")
+    assert str(lead.id) not in _ids(under)
+    not_under = projects.list_projects(db=db, u=env["admin"], amc_status="NOT_UNDER_AMC")
+    assert str(lead.id) in _ids(not_under)
+
+    # Moving progress back to OnGoing clears AMC; completing again starts
+    # a fresh 1-year Under AMC term.
+    out = projects.set_project_status(
+        lead.id, projects.ProjectStatusIn(project_status="ONGOING"), db, env["admin"],
+    )
+    assert out["project_status"] == "ONGOING"
+    assert out["amc_status"] == "NOT_UNDER_AMC"
+    assert out["amc_end_date"] is None
+    stored = db.get(Lead, lead.id)
+    assert (stored.amc_status, stored.amc_end_date) == ("NOT_UNDER_AMC", None)
+
+    # AMC cannot start before completion.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_amc(
+            lead.id, projects.ProjectAmcIn(amc_status="UNDER_AMC"), db, env["admin"],
+        )
+    assert err.value.status_code == 400
+
+    out = projects.set_project_status(
+        lead.id, projects.ProjectStatusIn(project_status="COMPLETED"), db, env["admin"],
+    )
+    assert out["amc_status"] == "UNDER_AMC"
+    assert out["amc_end_date"] == str(projects._plus_one_year(projects._today()))
 
 
 def test_project_configurations(env):
@@ -251,7 +343,7 @@ def test_project_configurations(env):
     assert out["configurations"] == [cfg]
 
     # A second, different configuration is appended.
-    cfg2 = "2x2 Base -1,+1"
+    cfg2 = "2x2 Basement -1,+1"
     out = projects.add_project_configuration(
         lead.id, projects.ProjectConfigurationIn(configuration=cfg2), db, env["admin"],
     )
@@ -289,6 +381,98 @@ def test_project_configurations(env):
         db, env["admin"],
     )
     assert created["configurations"] == [cfg]
+
+
+def _export_sample_items():
+    return [
+        {
+            "enquiry_number": "ENQ-1", "enquiry_date": "2026-12-28",
+            "customer_name": "Ravi", "company_name": "Acme",
+            "contact_number": "9876543210", "email": "a@b.com",
+            "city": "Chennai", "location": "", "product_name": "Two Post Stack Parking",
+            "address": "12 Anna Salai", "district": "Virudhunagar", "state": "Tamil Nadu",
+            "quantity_num": 4, "quantity_raw": "4", "quotation_value": "2500000",
+            "project_status": "ONGOING", "contact_person": "Ravi",
+            "configurations": ["3x3 Ground -5"], "files_count": 2,
+        },
+        {
+            "enquiry_number": "", "enquiry_date": None,
+            "customer_name": "Meena", "company_name": "",
+            "contact_number": "9123456780", "email": "",
+            "city": "", "location": "Trichy", "product_name": "",
+            "quantity_num": None, "quantity_raw": "", "quotation_value": None,
+            "project_status": "COMPLETED", "contact_person": "",
+            "amc_status": "UNDER_AMC", "amc_end_date": "2027-12-29",
+            "configurations": [], "files_count": 0,
+        },
+    ]
+
+
+def _collect_stream(res) -> bytes:
+    async def collect():
+        parts = []
+        async for chunk in res.body_iterator:
+            parts.append(chunk if isinstance(chunk, bytes) else str(chunk).encode())
+        return b"".join(parts)
+
+    return asyncio.run(collect())
+
+
+def test_project_export_excel_has_logo_and_table():
+    buf = build_project_excel(_export_sample_items(), ["Status: OnGoing"])
+    ws = openpyxl.load_workbook(BytesIO(buf.getvalue())).active
+    assert len(ws._images) == 1  # E-Star logo embedded at the top
+    assert ws["A2"].value == "Project List"
+    assert [c.value for c in ws[5]] == HEADERS
+    assert ws.cell(6, 1).value == "ENQ-1"
+    assert ws.cell(6, 2).value == "28-12-2026"
+    assert ws.cell(6, 9).value == 4
+    assert ws.cell(6, 10).value == 2500000
+    assert ws.cell(6, 11).value == "OnGoing"
+    assert ws.cell(6, 12).value == "Not under AMC"
+    assert ws.cell(7, 11).value == "Completed"
+    assert ws.cell(7, 12).value == "Under AMC (until 29-12-2027)"
+    # New pickers win over the legacy city; the legacy-only row falls back.
+    assert ws.cell(6, 7).value == "12 Anna Salai · Virudhunagar · Tamil Nadu"
+    assert ws.cell(7, 7).value == "Trichy"
+    assert ws.cell(7, 1).value in (None, "")
+    assert ws.cell(7, 10).value is None
+    assert ws.freeze_panes == "A6"
+
+
+def test_project_export_pdf_has_logo_header():
+    pdf = build_project_pdf(_export_sample_items(), [])
+    assert pdf[:5] == b"%PDF-"
+    assert len(pdf) > 1000
+
+
+def test_project_export_endpoint_filters_and_roles(env):
+    db = env["db"]
+
+    with pytest.raises(projects.HTTPException) as err:
+        projects.export_projects(format="csv", db=db, u=env["admin"])
+    assert err.value.status_code == 400
+
+    # Employee can export; all active converted seed projects are included.
+    res = projects.export_projects(format="excel", db=db, u=env["emp1"])
+    assert res.media_type.startswith("application/vnd.openxmlformats")
+    assert "Project_List_" in res.headers["content-disposition"]
+    ws = openpyxl.load_workbook(BytesIO(_collect_stream(res))).active
+    assert [c.value for c in ws[5]] == HEADERS
+    assert ws.max_row == 8  # header block (5) + 3 seeded projects
+
+    # Status filter narrows the export (seed has one COMPLETED project).
+    res = projects.export_projects(
+        format="excel", project_status="COMPLETED", db=db, u=env["admin"],
+    )
+    ws = openpyxl.load_workbook(BytesIO(_collect_stream(res))).active
+    assert ws.max_row == 6
+    assert ws.cell(6, 11).value == "Completed"
+
+    # PDF endpoint returns a real PDF.
+    res = projects.export_projects(format="pdf", db=db, u=env["admin"])
+    assert res.media_type == "application/pdf"
+    assert _collect_stream(res)[:5] == b"%PDF-"
 
 
 def test_contact_person_save_and_search(env):
@@ -346,6 +530,71 @@ def test_contact_person_admin_only_and_validation(env):
             db, env["admin"],
         )
     assert err.value.status_code == 404
+
+
+def test_project_location_save_search_and_validation(env):
+    db = env["db"]
+    lead = env["conv_emp2"]
+
+    out = projects.set_project_location(
+        lead.id,
+        projects.ProjectLocationIn(
+            address=" 12 Anna Salai ", state="Tamil Nadu", district="Virudhunagar",
+        ),
+        db, env["admin"],
+    )
+    assert out == {
+        "id": str(lead.id), "address": "12 Anna Salai",
+        "state": "Tamil Nadu", "district": "Virudhunagar",
+    }
+
+    # Search matches the new district/state fields.
+    for term in ("Virudhunagar", "Tamil Nadu", "Anna Salai"):
+        listed = projects.list_projects(db=db, u=env["admin"], search=term)
+        assert str(lead.id) in _ids(listed), term
+    item = [i for i in listed["items"] if i["id"] == str(lead.id)][0]
+    assert item["address"] == "12 Anna Salai"
+    assert item["state"] == "Tamil Nadu"
+    assert item["district"] == "Virudhunagar"
+
+    # Employees are view-only on the Project List.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_location(
+            lead.id,
+            projects.ProjectLocationIn(state="Kerala", district="Kochi"),
+            db, env["emp1"],
+        )
+    assert err.value.status_code == 403
+
+    # A district without a state is rejected and changes nothing.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_location(
+            lead.id,
+            projects.ProjectLocationIn(address="x", district="Nowhere"),
+            db, env["admin"],
+        )
+    assert err.value.status_code == 400
+    assert "District" in err.value.detail
+    stored = db.get(Lead, lead.id)
+    assert (stored.address, stored.state, stored.district) == (
+        "12 Anna Salai", "Tamil Nadu", "Virudhunagar",
+    )
+
+    # Non-converted leads are not projects.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_location(
+            env["follow_emp1"].id,
+            projects.ProjectLocationIn(state="Tamil Nadu"),
+            db, env["admin"],
+        )
+    assert err.value.status_code == 404
+
+    # Blank clears all three.
+    projects.set_project_location(
+        lead.id, projects.ProjectLocationIn(), db, env["admin"],
+    )
+    stored = db.get(Lead, lead.id)
+    assert (stored.address, stored.state, stored.district) == ("", "", "")
 
 
 def test_upload_image_and_audio_admin_only(env):
@@ -450,7 +699,8 @@ def test_create_project_full_details_and_listing(env):
     db = env["db"]
     out = projects.create_project(_project_body(project_status="COMPLETED"), db, env["admin"])
 
-    assert out["enquiry_number"] == "ENQ-000001"
+    # No enquiry number typed by the admin -> none stored or shown.
+    assert out["enquiry_number"] == ""
     assert out["customer_name"] == "Ravi Kumar"
     assert out["company_name"] == "Acme Industries"
     assert out["contact_number"] == "9876543210"
@@ -459,9 +709,14 @@ def test_create_project_full_details_and_listing(env):
     assert out["quantity_num"] == 4
     assert out["quotation_value"] == "2500000"
     assert out["project_status"] == "COMPLETED"
+    # Created directly as Completed -> Under AMC for a fresh 1-year term.
+    assert out["amc_status"] == "UNDER_AMC"
+    assert out["amc_end_date"] == str(projects._plus_one_year(projects._today()))
     assert out["contact_person"] == "Ravi Kumar\n9876543210"
 
     lead = db.get(Lead, UUID(out["id"]))
+    assert lead.enquiry_number is None
+    assert db.query(EnquirySequence).first() is None
     assert lead.status_id == env["conv_emp1_completed"].status_id
     assert lead.sla_state == "COMPLETED"
     assert lead.primary_employee_id is None
@@ -523,15 +778,48 @@ def test_create_project_validation(env):
     assert db.query(Lead).count() == 5
 
 
+def test_create_project_with_address_state_district(env):
+    db = env["db"]
+    out = projects.create_project(_project_body(
+        city="", address=" 12 Anna Salai ",
+        state="Tamil Nadu", district="Virudhunagar",
+    ), db, env["admin"])
+    assert out["address"] == "12 Anna Salai"
+    assert out["state"] == "Tamil Nadu"
+    assert out["district"] == "Virudhunagar"
+
+    lead = db.get(Lead, UUID(out["id"]))
+    assert (lead.address, lead.state, lead.district) == (
+        "12 Anna Salai", "Tamil Nadu", "Virudhunagar",
+    )
+
+    # A district without a state is rejected and creates nothing.
+    count = db.query(Lead).count()
+    with pytest.raises(projects.HTTPException) as err:
+        projects.create_project(_project_body(
+            contact_number="9123456799", district="Virudhunagar",
+        ), db, env["admin"])
+    assert err.value.status_code == 400
+    assert "District" in err.value.detail
+    assert db.query(Lead).count() == count
+
+
 def test_create_project_custom_enquiry_number(env):
     db = env["db"]
     out = projects.create_project(_project_body(enquiry_number=" ENQ-000900 "), db, env["admin"])
     assert out["enquiry_number"] == "ENQ-000900"
     assert db.query(EnquirySequence).first().last_number == 900
 
-    # Next project without a typed number continues above the custom one.
+    # Next project without a typed number gets none, and the sequence does
+    # not advance past the custom number.
     out2 = projects.create_project(_project_body(contact_number="9123456780"), db, env["admin"])
-    assert out2["enquiry_number"] == "ENQ-000901"
+    assert out2["enquiry_number"] == ""
+    assert db.get(Lead, UUID(out2["id"])).enquiry_number is None
+    assert db.query(EnquirySequence).first().last_number == 900
+
+    # Multiple blank enquiry numbers are allowed (multiple NULLs).
+    out3 = projects.create_project(_project_body(contact_number="9123456782"), db, env["admin"])
+    assert out3["enquiry_number"] == ""
 
     # Duplicate custom number (case-insensitive) is rejected.
     with pytest.raises(projects.HTTPException) as err:
@@ -540,7 +828,7 @@ def test_create_project_custom_enquiry_number(env):
         ), db, env["admin"])
     assert err.value.status_code == 400
     assert "already exists" in err.value.detail
-    assert db.query(Lead).count() == 7
+    assert db.query(Lead).count() == 8
 
 
 def test_create_project_minimal_and_missing_converted_status(env):
@@ -737,6 +1025,65 @@ def test_backfill_marks_legacy_added_projects(env):
     assert db.get(Lead, env["conv_emp1_completed"].id).is_added_project is False
 
 
+def test_backfill_completed_projects_get_amc_term(env):
+    import importlib.util
+    from datetime import datetime
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    db = env["db"]
+    today = projects._today()
+    recent_day = today - timedelta(days=180)
+    old_day = today - timedelta(days=800)
+
+    # Already Completed with the p11 default (Not under AMC, no end date):
+    # the backfill must start its 1-year term from updated_at.
+    recent = env["conv_emp1_completed"]
+    recent.updated_at = datetime(recent_day.year, recent_day.month, recent_day.day, 10, 0)
+    old = env["conv_emp2"]
+    old.project_status = "COMPLETED"
+    old.amc_status = "NOT_UNDER_AMC"
+    old.amc_end_date = None
+    old.updated_at = datetime(old_day.year, old_day.month, old_day.day, 10, 0)
+    ongoing = env["conv_unassigned"]  # OnGoing: untouched by the backfill.
+    db.commit()
+
+    path = Path(__file__).resolve().parents[1] / "alembic/versions/p12a2b3c4d5e6_project_amc_backfill.py"
+    spec = importlib.util.spec_from_file_location("project_amc_backfill", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ctx = MigrationContext.configure(db.connection())
+    with Operations.context(ctx):
+        module.upgrade()
+    db.expire_all()
+
+    recent = db.get(Lead, recent.id)
+    assert recent.amc_status == "UNDER_AMC"
+    assert recent.amc_end_date == projects._plus_one_year(recent_day)
+    old = db.get(Lead, old.id)
+    assert old.amc_status == "UNDER_AMC"
+    assert old.amc_end_date == projects._plus_one_year(old_day)
+    ongoing = db.get(Lead, ongoing.id)
+    assert (ongoing.amc_status, ongoing.amc_end_date) == ("NOT_UNDER_AMC", None)
+
+    # The older project's term is already past, so it reads as Not under
+    # AMC everywhere while staying Completed.
+    listed = projects.list_projects(db=db, u=env["admin"])
+    by_id = {row["id"]: row for row in listed["items"]}
+    assert by_id[str(recent.id)]["amc_status"] == "UNDER_AMC"
+    assert by_id[str(old.id)]["project_status"] == "COMPLETED"
+    assert by_id[str(old.id)]["amc_status"] == "NOT_UNDER_AMC"
+    assert listed["summary"]["under_amc"] == 1
+    assert listed["summary"]["not_under_amc"] == 1
+
+    # Re-running the backfill is a no-op for rows already stamped.
+    with Operations.context(ctx):
+        module.upgrade()
+    db.expire_all()
+    assert db.get(Lead, recent.id).amc_end_date == projects._plus_one_year(recent_day)
+
+
 def test_employee_can_view_other_employees_converted_lead_read_only(env):
     from app.api import leads
 
@@ -758,5 +1105,83 @@ def test_employee_can_view_other_employees_converted_lead_read_only(env):
     with pytest.raises(projects.HTTPException) as err:
         leads.get_lead(UUID(created["id"]), db, env["emp1"])
     assert err.value.status_code == 404
+
+
+def _seed_filter_data(env):
+    """Give the three seeded projects distinct state/district/product/cars/config."""
+    db = env["db"]
+    prod = db.query(Product).first()
+    emp2 = env["conv_emp2"]
+    emp2.state, emp2.district = "Tamil Nadu", "Virudhunagar"
+    emp2.quantity_num = 4
+    emp2.product_id = prod.id
+    emp2.configurations = '["3x3 Ground -5"]'
+    done = env["conv_emp1_completed"]
+    done.state, done.district = "Tamil Nadu", "Chennai"
+    done.quantity_num = 10
+    done.configurations = '["2x2 Basement +2"]'
+    unassigned = env["conv_unassigned"]
+    unassigned.state, unassigned.district = "Kerala", "Kochi"
+    unassigned.quantity_num = 2
+    db.commit()
+    return prod
+
+
+def test_get_project_filters_options(env):
+    db = env["db"]
+    prod = _seed_filter_data(env)
+
+    opts = projects.get_project_filters(db=db, u=env["admin"])
+    assert opts["states"] == ["Kerala", "Tamil Nadu"]
+    assert opts["districts"] == ["Chennai", "Kochi", "Virudhunagar"]
+    assert opts["products"] == [{"id": str(prod.id), "name": prod.name}]
+    assert opts["configurations"] == ["2x2 Basement +2", "3x3 Ground -5"]
+
+    # Districts can be scoped to the selected state.
+    scoped = projects.get_project_filters(db=db, u=env["emp1"], state="Tamil Nadu")
+    assert scoped["districts"] == ["Chennai", "Virudhunagar"]
+    assert scoped["states"] == ["Kerala", "Tamil Nadu"]
+
+
+def test_list_advanced_filters(env):
+    db = env["db"]
+    prod = _seed_filter_data(env)
+    emp2, done, unassigned = (
+        str(env["conv_emp2"].id), str(env["conv_emp1_completed"].id),
+        str(env["conv_unassigned"].id),
+    )
+
+    def ids(**kw):
+        return _ids(projects.list_projects(db=db, u=env["admin"], **kw))
+
+    assert ids(state="Kerala") == {unassigned}
+    assert ids(district="Virudhunagar") == {emp2}
+    assert ids(state="Tamil Nadu", district="Chennai") == {done}
+    assert ids(product=str(prod.id)) == {emp2}
+    assert ids(configuration="3x3 Ground") == {emp2}
+    assert ids(cars_min="5") == {done}
+    assert ids(cars_max="4") == {emp2, unassigned}
+    assert ids(cars_min="2", cars_max="4") == {emp2, unassigned}
+    assert ids(cars_min="11") == set()
+
+    # Summary still respects search only, so the tiles stay meaningful.
+    filtered = projects.list_projects(db=db, u=env["admin"], state="Kerala")
+    assert filtered["summary"]["total"] == 3
+
+    # Non-numeric car bounds are rejected.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.list_projects(db=db, u=env["admin"], cars_min="abc")
+    assert err.value.status_code == 400
+
+
+def test_export_respects_advanced_filters(env):
+    db = env["db"]
+    _seed_filter_data(env)
+
+    res = projects.export_projects(format="excel", state="Kerala", db=db, u=env["admin"])
+    ws = openpyxl.load_workbook(BytesIO(_collect_stream(res))).active
+    assert ws.max_row == 6  # header block (5) + the one Kerala project
+    meta = str(ws["A3"].value or "")
+    assert "State: Kerala" in meta
 
 

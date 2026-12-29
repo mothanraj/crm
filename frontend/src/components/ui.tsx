@@ -200,21 +200,41 @@ export function EmptyState({ title, hint }: { title: string; hint?: string }) {
   );
 }
 
-export function KpiCard({ label, value, sub, tone = 'slate', icon }: { label: string; value: React.ReactNode; sub?: string; tone?: 'slate' | 'red' | 'green' | 'amber' | 'blue'; icon?: string }) {
+export function KpiCard({ label, value, sub, tone = 'slate', icon, className = '', tall = false, tileBg = '', tileText = 'text-white' }: { label: string; value: React.ReactNode; sub?: string; tone?: 'slate' | 'red' | 'green' | 'amber' | 'blue'; icon?: string; className?: string; tall?: boolean; tileBg?: string; tileText?: string }) {
   const tones: Record<string, string> = {
     slate: 'bg-graphite-100 text-graphite-500', red: 'bg-red-100 text-[#E03131]',
     green: 'bg-brand-50 text-brand-700', amber: 'bg-amber-100 text-[#E8890C]',
     blue: 'bg-brand-400 text-signalink',
   };
-  return (
-    <div className="card flex h-full w-full min-w-0 flex-col p-4">
-      <div className="flex min-w-0 items-start gap-3">
-        {icon && <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-lg ${tones[tone]}`}>{icon}</div>}
-        {/* Reserve two label lines so values align in every tile of a row. */}
-        <div className="min-h-10 min-w-0 break-words text-xs font-medium uppercase leading-5 tracking-wider text-graphite-500">{label}</div>
+  // Dashboard-style solid colour tile: white text on a filled background,
+  // icon in a translucent badge.
+  const colored = !!tileBg;
+  const iconCls = colored ? 'bg-white/15 text-white' : tones[tone];
+  // Tall summary variant: header block at the top, value + sub grouped at
+  // the bottom under a divider, with a large value.
+  if (tall) {
+    return (
+      <div className={`card flex h-full w-full min-w-0 flex-col justify-between gap-6 p-5 ${colored ? `${tileBg} ${tileText} border-transparent shadow-sm` : 'border-2 border-brand-100 bg-brand-50/50'} ${className}`}>
+        <div className="space-y-3">
+          {icon && <div className={`flex h-12 w-12 items-center justify-center rounded-xl text-2xl ${iconCls}`}>{icon}</div>}
+          <div className={`min-w-0 break-words text-sm font-bold uppercase leading-6 tracking-wider ${colored ? `${tileText} opacity-95` : 'text-graphite-600'}`}>{label}</div>
+        </div>
+        <div className={`border-t pt-4 ${colored ? 'border-white/25' : 'border-brand-200/70'}`}>
+          <div className={`min-w-0 break-words text-3xl font-extrabold tabular-nums leading-tight ${colored ? tileText : 'text-graphite-900'}`}>{value}</div>
+          {sub && <div className={`mt-1 min-w-0 break-words text-sm leading-snug ${colored ? `${tileText} opacity-80` : 'text-graphite-500'}`}>{sub}</div>}
+        </div>
       </div>
-      <div className="mt-2 min-w-0 break-words text-xl font-bold tabular-nums leading-snug text-graphite-900">{value}</div>
-      {sub && <div className="mt-0.5 min-w-0 break-words text-xs leading-snug text-graphite-400">{sub}</div>}
+    );
+  }
+  return (
+    <div className={`card flex h-full w-full min-w-0 flex-col p-4 ${colored ? `${tileBg} ${tileText} border-transparent shadow-sm` : ''} ${className}`}>
+      <div className="flex min-w-0 items-start gap-3">
+        {icon && <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-lg ${iconCls}`}>{icon}</div>}
+        {/* Reserve two label lines so values align in every tile of a row. */}
+        <div className={`min-h-10 min-w-0 break-words text-xs uppercase leading-5 tracking-wider ${colored ? `${tileText} font-bold opacity-95` : 'font-medium text-graphite-500'}`}>{label}</div>
+      </div>
+      <div className={`mt-2 min-w-0 break-words tabular-nums leading-snug ${colored ? `${tileText} text-2xl sm:text-3xl font-extrabold` : 'text-xl font-bold text-graphite-900'}`}>{value}</div>
+      {sub && <div className={`mt-0.5 min-w-0 break-words text-xs leading-snug ${colored ? `${tileText} opacity-80` : 'text-graphite-400'}`}>{sub}</div>}
     </div>
   );
 }

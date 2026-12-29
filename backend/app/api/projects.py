@@ -1,8 +1,10 @@
 """Project List: converted leads presented as projects (admin sidebar).
 
 A project is a lead whose *current* status is "Converted" (and is_active).
-Each project carries a ``project_status`` of ONGOING/COMPLETED/UNDER_AMC/
-NOT_UNDER_AMC that only an admin may change, plus image/audio files (stored
+Each project carries a progress ``project_status`` of ONGOING/COMPLETED and a
+separate AMC status (UNDER_AMC/NOT_UNDER_AMC with an expiry date; completing
+a project starts a 1-year Under AMC term) that only an admin may change, plus
+image/audio files (stored
 as LeadDocument rows with
 document_type="ProjectMedia", streamed to disk under storage/projects/).
 
@@ -16,15 +18,17 @@ import mimetypes
 import os
 from datetime import date, datetime
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.importer import _norm_product
@@ -36,9 +40,10 @@ from app.models import (
     EnquirySequence, Lead, LeadDocument, LeadSource, LeadStatus, LeadStatusHistory, Product, User,
 )
 from app.services import live
-from app.services.lead_service import next_enquiry_number, parse_enquiry_suffix, stop_followup_sla
+from app.services.lead_service import parse_enquiry_suffix, stop_followup_sla
 from app.services.normalize import is_valid_phone, norm_phone
 from app.services.pricing import apply_pricing_to_lead, round_money
+from app.services.project_export import build_project_excel, build_project_pdf
 from app.utils.storage import get_storage
 
 log = logging.getLogger(__name__)
@@ -46,8 +51,20 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 STATUS_CONVERTED = "Converted"
-PROJECT_STATUSES = ("ONGOING", "COMPLETED", "UNDER_AMC", "NOT_UNDER_AMC")
+# Progress is kept separate from AMC: a project is OnGoing or Completed,
+# and (once Completed) separately Under AMC or Not under AMC.
+PROJECT_STATUSES = ("ONGOING", "COMPLETED")
+PROJECT_STATUS_LABELS = {
+    "ONGOING": "OnGoing",
+    "COMPLETED": "Completed",
+}
 PROJECT_STATUS_ERROR = "Project status must be one of: " + ", ".join(PROJECT_STATUSES)
+AMC_STATUSES = ("UNDER_AMC", "NOT_UNDER_AMC")
+AMC_STATUS_LABELS = {
+    "UNDER_AMC": "Under AMC",
+    "NOT_UNDER_AMC": "Not under AMC",
+}
+AMC_STATUS_ERROR = "AMC status must be one of: " + ", ".join(AMC_STATUSES)
 PROJECT_DOC_TYPE = "ProjectMedia"
 PROJECT_LOGO_DOC_TYPE = "CompanyLogo"
 LOGO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
@@ -57,6 +74,45 @@ _MEDIA_OVERRIDES = {
     ".ogg": "audio/ogg", ".oga": "audio/ogg", ".wav": "audio/wav",
     ".mp3": "audio/mpeg",
 }
+
+
+def _today() -> date:
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def _plus_one_year(d: date) -> date:
+    try:
+        return d.replace(year=d.year + 1)
+    except ValueError:  # 29 Feb -> 28 Feb next year
+        return d.replace(year=d.year + 1, day=28)
+
+
+def _progress_of(raw) -> str:
+    """Progress value for display/storage checks (legacy AMC values are Completed)."""
+    value = str(raw or "ONGOING").strip().upper()
+    if value in AMC_STATUSES:
+        return "COMPLETED"
+    return value if value in PROJECT_STATUSES else "ONGOING"
+
+
+def _effective_amc_status(amc_status, amc_end_date, project_status=None) -> str:
+    """AMC status after expiry: an Under AMC term past its end date reads Not."""
+    stored = str(amc_status or "").strip().upper()
+    if stored not in AMC_STATUSES:
+        # Legacy rows (pre-migration payloads) carried AMC in project_status.
+        legacy = str(project_status or "").strip().upper()
+        stored = legacy if legacy in AMC_STATUSES else "NOT_UNDER_AMC"
+    if stored != "UNDER_AMC":
+        return "NOT_UNDER_AMC"
+    end = amc_end_date
+    if isinstance(end, str):
+        try:
+            end = date.fromisoformat(end[:10])
+        except ValueError:
+            end = None
+    if end is not None and end < _today():
+        return "NOT_UNDER_AMC"
+    return "UNDER_AMC"
 
 
 def _money_str(v) -> str | None:
@@ -168,10 +224,61 @@ def _base_query(db: Session, u: User, converted_id):
     return q
 
 
+@router.get("/filters")
+def get_project_filters(
+    db: Session = Depends(get_db), u: User = Depends(current_user),
+    state: str = "",
+):
+    """Distinct filter options for the Advanced Filters panel.
+
+    States/districts/products/configurations are taken from current projects
+    only. Districts can be scoped to one state; configurations are the
+    individual saved configuration strings (parsed out of the JSON lists).
+    """
+    if _role_name(u) not in ("ADMIN", "EMPLOYEE"):
+        raise HTTPException(403, "Not allowed")
+    converted_id = _converted_status_id(db)
+    base_q = _base_query(db, u, converted_id)
+
+    states = [r[0] for r in base_q.with_entities(Lead.state)
+              .filter(Lead.state != "")
+              .distinct().order_by(Lead.state).all()]
+
+    district_q = base_q.with_entities(Lead.district).filter(Lead.district != "")
+    if (state or "").strip():
+        district_q = district_q.filter(Lead.state == state.strip())
+    districts = [r[0] for r in district_q.distinct().order_by(Lead.district).all()]
+
+    prod_ids = [r[0] for r in base_q.with_entities(Lead.product_id)
+                .filter(Lead.product_id.is_not(None)).distinct().all()]
+    products = []
+    if prod_ids:
+        products = [
+            {"id": str(p.id), "name": p.name}
+            for p in db.query(Product).filter(Product.id.in_(prod_ids))
+            .order_by(Product.name).all()
+        ]
+
+    config_values = set()
+    for (raw,) in base_q.with_entities(Lead.configurations).filter(
+            Lead.configurations.is_not(None), Lead.configurations != "").all():
+        config_values.update(_parse_configurations(raw))
+
+    return {
+        "states": states,
+        "districts": districts,
+        "products": products,
+        "configurations": sorted(config_values),
+    }
+
+
 @router.get("")
 def list_projects(
     db: Session = Depends(get_db), u: User = Depends(current_user),
-    search: str = "", project_status: str = "", page: int = 1, size: int = 20,
+    search: str = "", project_status: str = "", amc_status: str = "",
+    state: str = "", district: str = "", configuration: str = "",
+    product: str = "", cars_min: str = "", cars_max: str = "",
+    page: int = 1, size: int = 20,
 ):
     if _role_name(u) not in ("ADMIN", "EMPLOYEE"):
         raise HTTPException(403, "Not allowed")
@@ -180,9 +287,52 @@ def list_projects(
     status_filter = (project_status or "").strip().upper()
     if status_filter and status_filter not in PROJECT_STATUSES:
         raise HTTPException(400, "Invalid project_status filter")
+    amc_filter = (amc_status or "").strip().upper()
+    if amc_filter and amc_filter not in AMC_STATUSES:
+        raise HTTPException(400, "Invalid amc_status filter")
+    state_filter = (state or "").strip()
+    district_filter = (district or "").strip()
+    config_filter = (configuration or "").strip()
+    product_filter = (product or "").strip()
+    product_id_filter = None
+    if product_filter:
+        try:
+            product_id_filter = UUID(product_filter)
+        except ValueError:
+            product_id_filter = None  # unparseable id matches nothing (handled below)
+    cars_min_filter = None
+    cars_max_filter = None
+    if (cars_min or "").strip():
+        try:
+            cars_min_filter = float(cars_min.strip())
+        except ValueError:
+            raise HTTPException(400, "cars_min must be a number")
+    if (cars_max or "").strip():
+        try:
+            cars_max_filter = float(cars_max.strip())
+        except ValueError:
+            raise HTTPException(400, "cars_max must be a number")
     converted_id = _converted_status_id(db)
+    today = _today()
 
-    def scoped(apply_search: bool, apply_status: bool):
+    def _amc_filter_q(q):
+        """Effective AMC filter: only Completed projects carry AMC, and an
+        Under AMC term past its end date counts as Not under AMC."""
+        q = q.filter(Lead.project_status == "COMPLETED")
+        if amc_filter == "UNDER_AMC":
+            q = q.filter(
+                Lead.amc_status == "UNDER_AMC",
+                or_(Lead.amc_end_date.is_(None), Lead.amc_end_date >= today),
+            )
+        elif amc_filter == "NOT_UNDER_AMC":
+            q = q.filter(or_(
+                Lead.amc_status != "UNDER_AMC",
+                Lead.amc_end_date < today,
+            ))
+        return q
+
+    def scoped(apply_search: bool, apply_status: bool, apply_amc: bool = False,
+               apply_advanced: bool = False):
         q = _base_query(db, u, converted_id)
         if apply_search and search:
             like = f"%{_escape_like(search.strip())}%"
@@ -194,15 +344,38 @@ def list_projects(
                 Lead.email.ilike(like, escape="\\"),
                 Lead.city.ilike(like, escape="\\"),
                 Lead.location.ilike(like, escape="\\"),
+                Lead.address.ilike(like, escape="\\"),
+                Lead.state.ilike(like, escape="\\"),
+                Lead.district.ilike(like, escape="\\"),
                 Lead.contact_person.ilike(like, escape="\\"),
                 Lead.configurations.ilike(like, escape="\\"),
             ))
         if apply_status and status_filter:
             q = q.filter(Lead.project_status == status_filter)
+        if apply_amc and amc_filter:
+            q = _amc_filter_q(q)
+        if apply_advanced:
+            if state_filter:
+                q = q.filter(Lead.state == state_filter)
+            if district_filter:
+                q = q.filter(Lead.district == district_filter)
+            if config_filter:
+                like_cfg = f"%{_escape_like(config_filter)}%"
+                q = q.filter(Lead.configurations.ilike(like_cfg, escape="\\"))
+            if product_filter:
+                # Parse once above; an unparseable id can match no project.
+                q = q.filter(Lead.product_id == product_id_filter) \
+                    if product_id_filter is not None else q.filter(Lead.id.is_(None))
+            if cars_min_filter is not None:
+                q = q.filter(Lead.quantity_num.is_not(None),
+                             Lead.quantity_num >= cars_min_filter)
+            if cars_max_filter is not None:
+                q = q.filter(Lead.quantity_num.is_not(None),
+                             Lead.quantity_num <= cars_max_filter)
         return q
 
-    # Summary respects search but not the status filter, so the OnGoing /
-    # Completed counts stay meaningful while a filter is selected.
+    # Summary respects search but neither filter, so the OnGoing / Completed
+    # and Under / Not under AMC counts stay meaningful while a filter is on.
     summary_q = scoped(apply_search=True, apply_status=False)
     summary = {
         "total": 0, "ongoing": 0, "completed": 0,
@@ -223,21 +396,33 @@ def list_projects(
         amount = int(round(float(val or 0)))
         summary["total"] += count
         summary["total_value"] += amount
-        key = (st or "ONGOING")
+        key = _progress_of(st)
         if key == "COMPLETED":
             summary["completed"] += count
             summary["completed_value"] += amount
-        elif key == "UNDER_AMC":
-            summary["under_amc"] += count
-            summary["under_amc_value"] += amount
-        elif key == "NOT_UNDER_AMC":
-            summary["not_under_amc"] += count
-            summary["not_under_amc_value"] += amount
         else:
             summary["ongoing"] += count
             summary["ongoing_value"] += amount
 
-    q = scoped(apply_search=True, apply_status=True)
+    # AMC counts cover Completed projects only, using the effective status
+    # (an expired Under AMC term counts as Not under AMC).
+    under_q = scoped(apply_search=True, apply_status=False).filter(
+        Lead.project_status == "COMPLETED",
+        Lead.amc_status == "UNDER_AMC",
+        or_(Lead.amc_end_date.is_(None), Lead.amc_end_date >= today),
+    )
+    under_row = under_q.with_entities(
+        func.count(), func.coalesce(func.sum(Lead.quotation_value), 0),
+    ).one()
+    summary["under_amc"] = int(under_row[0] or 0)
+    summary["under_amc_value"] = int(round(float(under_row[1] or 0)))
+    summary["not_under_amc"] = summary["completed"] - summary["under_amc"]
+    summary["not_under_amc_value"] = (
+        summary["completed_value"] - summary["under_amc_value"]
+    )
+
+    q = scoped(apply_search=True, apply_status=True, apply_amc=True,
+               apply_advanced=True)
     total = q.count()
     rows = q.order_by(Lead.updated_at.desc(), Lead.id.desc()).offset((page - 1) * size).limit(size).all()
 
@@ -292,17 +477,100 @@ def list_projects(
     return {"total": total, "summary": summary, "items": items}
 
 
+@router.get("/export")
+def export_projects(
+    format: str = "excel", search: str = "", project_status: str = "",
+    amc_status: str = "", state: str = "", district: str = "",
+    configuration: str = "", product: str = "", cars_min: str = "",
+    cars_max: str = "",
+    db: Session = Depends(get_db), u: User = Depends(current_user),
+):
+    """Download ALL projects matching the current filters (same set as the list).
+
+    Available to admins and employees (same visibility as the Project List).
+    The workbook/PDF carries the E-Star logo and the active filter line.
+    """
+    if _role_name(u) not in ("ADMIN", "EMPLOYEE"):
+        raise HTTPException(403, "Not allowed")
+    fmt = (format or "").strip().lower()
+    if fmt not in ("excel", "pdf"):
+        raise HTTPException(400, "format must be 'excel' or 'pdf'")
+
+    items: list[dict] = []
+    page = 1
+    while True:
+        result = list_projects(
+            db=db, u=u, search=search, project_status=project_status,
+            amc_status=amc_status, state=state, district=district,
+            configuration=configuration, product=product,
+            cars_min=cars_min, cars_max=cars_max, page=page, size=100,
+        )
+        batch = result["items"]
+        items.extend(batch)
+        if not batch or len(items) >= int(result["total"] or 0):
+            break
+        page += 1
+
+    filters: list[str] = []
+    if (search or "").strip():
+        filters.append(f"Search: {search.strip()}")
+    status_filter = (project_status or "").strip().upper()
+    if status_filter in PROJECT_STATUS_LABELS:
+        filters.append(f"Progress: {PROJECT_STATUS_LABELS[status_filter]}")
+    amc_filter = (amc_status or "").strip().upper()
+    if amc_filter in AMC_STATUS_LABELS:
+        filters.append(f"AMC: {AMC_STATUS_LABELS[amc_filter]}")
+    if (state or "").strip():
+        filters.append(f"State: {state.strip()}")
+    if (district or "").strip():
+        filters.append(f"District: {district.strip()}")
+    if (configuration or "").strip():
+        filters.append(f"Configuration: {configuration.strip()}")
+    if (product or "").strip():
+        prod_name = ""
+        try:
+            prod = db.query(Product).filter(Product.id == UUID(product.strip())).first()
+            prod_name = prod.name if prod else ""
+        except ValueError:
+            prod_name = ""
+        filters.append(f"Product: {prod_name or product.strip()}")
+    cars_min_val = (cars_min or "").strip()
+    cars_max_val = (cars_max or "").strip()
+    if cars_min_val and cars_max_val:
+        filters.append(f"Cars: {cars_min_val}–{cars_max_val}")
+    elif cars_min_val:
+        filters.append(f"Cars: ≥ {cars_min_val}")
+    elif cars_max_val:
+        filters.append(f"Cars: ≤ {cars_max_val}")
+
+    filename = f"Project_List_{date.today().isoformat()}.{'xlsx' if fmt == 'excel' else 'pdf'}"
+    if fmt == "excel":
+        content = build_project_excel(items, filters)
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        content = BytesIO(build_project_pdf(items, filters))
+        media_type = "application/pdf"
+    return StreamingResponse(
+        content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 def _project_dict(r: Lead, products: dict, sources: dict, employees: dict, converted_at=None, files=None, logo=None):
     files = files or []
     at = converted_at or r.updated_at
     return {
         "id": str(r.id),
-        "enquiry_number": r.enquiry_number,
+        "enquiry_number": r.enquiry_number or "",
         "enquiry_date": str(r.enquiry_date) if r.enquiry_date else None,
         "customer_name": r.customer_name,
         "company_name": r.company_name,
         "location": r.location or "",
         "city": r.city or "",
+        "address": getattr(r, "address", "") or "",
+        "state": getattr(r, "state", "") or "",
+        "district": getattr(r, "district", "") or "",
         "contact_number": r.contact_number,
         "alternate_contact": r.alternate_contact or "",
         "email": r.email,
@@ -316,7 +584,15 @@ def _project_dict(r: Lead, products: dict, sources: dict, employees: dict, conve
         "lead_value": _money_str(r.lead_value),
         "quotation_value": _money_str(r.quotation_value),
         "status_id": str(r.status_id),
-        "project_status": getattr(r, "project_status", None) or "ONGOING",
+        "project_status": _progress_of(getattr(r, "project_status", None)),
+        "amc_status": _effective_amc_status(
+            getattr(r, "amc_status", None), getattr(r, "amc_end_date", None),
+            getattr(r, "project_status", None),
+        ),
+        "amc_end_date": (
+            str(getattr(r, "amc_end_date", None))[:10]
+            if getattr(r, "amc_end_date", None) else None
+        ),
         "is_added_project": bool(getattr(r, "is_added_project", False)),
         "contact_person": getattr(r, "contact_person", "") or "",
         "configurations": _parse_configurations(getattr(r, "configurations", None)),
@@ -338,6 +614,9 @@ class ProjectCreate(BaseModel):
     company_name: str = ""
     contact_number: str = ""
     city: str = ""
+    address: str = ""
+    state: str = ""
+    district: str = ""
     product_id: UUID | None = None
     product_name: str = ""
     quantity_raw: str = ""
@@ -356,7 +635,7 @@ def create_project(
     """Create a lead directly in Converted status so it appears in Project List.
 
     Enquiry number is optional: when supplied by the admin it is used as typed
-    (and kept unique); when blank the system allocates the next ENQ number.
+    (and kept unique); when blank none is stored (NULL) or shown.
     """
     _require_admin(u)
     converted_id = _converted_status_id(db)
@@ -365,6 +644,9 @@ def create_project(
 
     phone = (body.contact_number or "").strip()
     custom_enquiry = (body.enquiry_number or "").strip()
+    address = (body.address or "").strip()
+    loc_state = (body.state or "").strip()
+    loc_district = (body.district or "").strip()
     product_name = (body.product_name or "").strip()
     cars_raw = body.number_of_cars if body.number_of_cars is not None else body.quantity_raw
     project_status = (body.project_status or "").strip().upper()
@@ -396,6 +678,9 @@ def create_project(
             errors.append("Enquiry number is too long (max 64 characters)")
         elif db.query(Lead.id).filter(func.lower(Lead.enquiry_number) == custom_enquiry.lower()).first():
             errors.append("You have entered wrong Enquiry no — already exists")
+
+    if loc_district and not loc_state:
+        errors.append("District can only be selected with a State — pick a State first")
 
     if project_status not in PROJECT_STATUSES:
         errors.append(PROJECT_STATUS_ERROR)
@@ -430,7 +715,11 @@ def create_project(
                 seq.last_number = suffix
                 db.flush()
     else:
-        enquiry_number = next_enquiry_number(db)
+        enquiry_number = None
+
+    # Creating directly as Completed starts a 1-year Under AMC term.
+    amc_status = "UNDER_AMC" if project_status == "COMPLETED" else "NOT_UNDER_AMC"
+    amc_end_date = _plus_one_year(_today()) if project_status == "COMPLETED" else None
 
     lead = Lead(
         enquiry_number=enquiry_number,
@@ -441,6 +730,9 @@ def create_project(
         contact_number=phone,
         contact_number_norm=phone_n,
         city=(body.city or "").strip(),
+        address=address,
+        state=loc_state,
+        district=loc_district,
         product_raw=prod.name if prod else product_name,
         quantity_raw=str(cars) if cars is not None else "",
         quantity_num=cars,
@@ -448,6 +740,8 @@ def create_project(
         product_id=prod.id if prod else None,
         status_id=converted_id,
         project_status=project_status,
+        amc_status=amc_status,
+        amc_end_date=amc_end_date,
         is_added_project=True,
         contact_person=contact_person,
         configurations=_serialize_configurations(configs),
@@ -456,12 +750,16 @@ def create_project(
     stop_followup_sla(lead)
     apply_pricing_to_lead(lead, product=prod)
     db.add(lead)
-    db.flush()
-    db.add(LeadStatusHistory(
-        lead_id=lead.id, old_status_id=None, new_status_id=converted_id,
-        changed_by=u.id, reason="admin add converted project",
-    ))
-    db.commit()
+    try:
+        db.flush()
+        db.add(LeadStatusHistory(
+            lead_id=lead.id, old_status_id=None, new_status_id=converted_id,
+            changed_by=u.id, reason="admin add converted project",
+        ))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(400, "You have entered wrong Enquiry no — already exists")
     live.bump()
     db.refresh(lead)
     return _project_dict(
@@ -481,14 +779,106 @@ def set_project_status(
     lid: UUID, body: ProjectStatusIn,
     db: Session = Depends(get_db), u: User = Depends(admin_only),
 ):
+    """Set progress (OnGoing/Completed) and its automatic AMC effect.
+
+    Completing a project starts a 1-year Under AMC term; moving it back
+    to OnGoing clears AMC. Re-saving Completed keeps the current AMC.
+    """
     _require_admin(u)
     value = (body.project_status or "").strip().upper()
     if value not in PROJECT_STATUSES:
         raise HTTPException(400, PROJECT_STATUS_ERROR)
     lead = _project_for_user(db, lid, u)
+    previous = _progress_of(lead.project_status)
     lead.project_status = value
+    if value == "COMPLETED" and previous != "COMPLETED":
+        lead.amc_status = "UNDER_AMC"
+        lead.amc_end_date = _plus_one_year(_today())
+    elif value == "ONGOING":
+        lead.amc_status = "NOT_UNDER_AMC"
+        lead.amc_end_date = None
     db.commit()
-    return {"id": str(lead.id), "project_status": lead.project_status}
+    return {
+        "id": str(lead.id),
+        "project_status": lead.project_status,
+        "amc_status": _effective_amc_status(lead.amc_status, lead.amc_end_date, value),
+        "amc_end_date": str(lead.amc_end_date) if lead.amc_end_date else None,
+    }
+
+
+class ProjectAmcIn(BaseModel):
+    amc_status: str
+    amc_end_date: date | None = None
+
+
+@router.patch("/{lid}/amc")
+def set_project_amc(
+    lid: UUID, body: ProjectAmcIn,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Manually set a Completed project's AMC (admin only).
+
+    Under AMC needs an expiry date: the admin-picked date, or today + 1
+    year when blank. Past dates are rejected with nothing saved. Not
+    under AMC clears the expiry date.
+    """
+    _require_admin(u)
+    value = (body.amc_status or "").strip().upper()
+    if value not in AMC_STATUSES:
+        raise HTTPException(400, AMC_STATUS_ERROR)
+    lead = _project_for_user(db, lid, u)
+    if value == "UNDER_AMC" and _progress_of(lead.project_status) != "COMPLETED":
+        raise HTTPException(400, "AMC starts after the project is Completed")
+    if value == "UNDER_AMC":
+        end = body.amc_end_date or _plus_one_year(_today())
+        if end < _today():
+            raise HTTPException(400, "You have entered wrong AMC expiry — past dates are not allowed")
+        lead.amc_status = "UNDER_AMC"
+        lead.amc_end_date = end
+    else:
+        lead.amc_status = "NOT_UNDER_AMC"
+        lead.amc_end_date = None
+    db.commit()
+    return {
+        "id": str(lead.id),
+        "amc_status": _effective_amc_status(lead.amc_status, lead.amc_end_date, lead.project_status),
+        "amc_end_date": str(lead.amc_end_date) if lead.amc_end_date else None,
+    }
+
+
+class ProjectLocationIn(BaseModel):
+    address: str = ""
+    state: str = ""
+    district: str = ""
+
+
+@router.patch("/{lid}/location")
+def set_project_location(
+    lid: UUID, body: ProjectLocationIn,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Replace a project's Address/State/District (admin only).
+
+    A district without a state is rejected (400) with nothing saved.
+    Blank values clear the fields.
+    """
+    _require_admin(u)
+    address = (body.address or "").strip()
+    state = (body.state or "").strip()
+    district = (body.district or "").strip()
+    if district and not state:
+        raise HTTPException(400, "District can only be selected with a State — pick a State first")
+    lead = _project_for_user(db, lid, u)
+    lead.address = address
+    lead.state = state
+    lead.district = district
+    db.commit()
+    return {
+        "id": str(lead.id),
+        "address": lead.address or "",
+        "state": lead.state or "",
+        "district": lead.district or "",
+    }
 
 
 class ContactPersonIn(BaseModel):

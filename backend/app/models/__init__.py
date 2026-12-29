@@ -83,7 +83,7 @@ class LeadStatus(Base):
 class Lead(Base):
     __tablename__ = "leads"
     id: Mapped[uuid.UUID] = _pk()
-    enquiry_number: Mapped[str] = mapped_column(Text, unique=True)
+    enquiry_number: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
     legacy_enquiry_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
     enquiry_date: Mapped[datetime | None] = mapped_column(Date, nullable=True)
     customer_name: Mapped[str] = mapped_column(Text, default="")
@@ -94,6 +94,11 @@ class Lead(Base):
     company_name: Mapped[str] = mapped_column(Text, default="")
     location: Mapped[str] = mapped_column(Text, default="")
     city: Mapped[str] = mapped_column(Text, default="")
+    # Project List only: free-text address plus state/district picked from
+    # searchable dropdowns; "" for projects created before these fields.
+    address: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    state: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    district: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     source_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("lead_sources.id"), nullable=True)
     product_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("products.id"), nullable=True)
     requirement: Mapped[str] = mapped_column(Text, default="")
@@ -106,9 +111,11 @@ class Lead(Base):
     priority: Mapped[str] = mapped_column(Text, default="")
     is_starred: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     status_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lead_statuses.id"))
-    # Project List only: ONGOING / COMPLETED / UNDER_AMC / NOT_UNDER_AMC
-    # for converted leads (projects).
+    # Project List only: progress is ONGOING / COMPLETED; AMC is separate —
+    # UNDER_AMC (with amc_end_date) or NOT_UNDER_AMC — for converted leads.
     project_status: Mapped[str] = mapped_column(Text, default="ONGOING", server_default="ONGOING", nullable=False, index=True)
+    amc_status: Mapped[str] = mapped_column(Text, default="NOT_UNDER_AMC", server_default="NOT_UNDER_AMC", nullable=False, index=True)
+    amc_end_date: Mapped[datetime | None] = mapped_column(Date, nullable=True)
     # True for projects added directly by admin via Add Project: they appear
     # only in Project List and are excluded from all lead-based views.
     is_added_project: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False, index=True)
