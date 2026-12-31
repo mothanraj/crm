@@ -1,32 +1,34 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, apiErrorMessage } from '../services/api';
-import { EmptyState, KpiCard, fmtDMY, Modal, PageHeader, Spinner, moneyCell } from '../components/ui';
+import { EmptyState, fmtDMY, Modal, PageHeader, Spinner, moneyCell } from '../components/ui';
 import {
   PRODUCTS, isValidPhone, splitApiErrors, todayLocalISO, validateCars,
 } from '../components/leadFormShared';
-import { DistrictSelect, StateSelect } from '../components/stateDistrictSelect';
+import { AreaSelect, DistrictSelect, StateSelect } from '../components/stateDistrictSelect';
 import Select from 'react-select';
 
 const SIZE = 20;
 const ACCEPT = 'image/*,audio/*,.pdf,.xlsx';
 
-/** Progress and AMC are separate concepts: progress is only
- *  OnGoing/Completed; AMC (Under/Not) applies once Completed. */
-type ProjectStatus = 'ONGOING' | 'COMPLETED';
+/** Progress and AMC are separate concepts: progress is
+ *  OnGoing/Completed/On Hold; AMC (Under/Not) applies once Completed. */
+type ProjectStatus = 'ONGOING' | 'COMPLETED' | 'ON_HOLD';
 type AmcStatus = 'UNDER_AMC' | 'NOT_UNDER_AMC';
 
-const PROJECT_STATUSES: ProjectStatus[] = ['ONGOING', 'COMPLETED'];
+const PROJECT_STATUSES: ProjectStatus[] = ['ONGOING', 'COMPLETED', 'ON_HOLD'];
 const AMC_STATUSES: AmcStatus[] = ['UNDER_AMC', 'NOT_UNDER_AMC'];
 
 const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
   ONGOING: 'OnGoing',
   COMPLETED: 'Completed',
+  ON_HOLD: 'On Hold',
 };
 
 const PROJECT_STATUS_SHORT: Record<ProjectStatus, string> = {
   ONGOING: 'OnGoing',
   COMPLETED: 'Completed',
+  ON_HOLD: 'On Hold',
 };
 
 const AMC_STATUS_LABELS: Record<AmcStatus, string> = {
@@ -119,6 +121,7 @@ type AddProjectForm = {
   address: string;
   state: string;
   district: string;
+  area: string;
   number_of_cars: string;
   product_name: string;
   quotation_value: string;
@@ -136,6 +139,7 @@ const emptyAddForm = (): AddProjectForm => ({
   address: '',
   state: '',
   district: '',
+  area: '',
   number_of_cars: '',
   product_name: '',
   quotation_value: '',
@@ -144,21 +148,15 @@ const emptyAddForm = (): AddProjectForm => ({
   configurations: [],
 });
 
-type LocationDraft = { address: string; state: string; district: string };
-
-const locationDraftOf = (p: any): LocationDraft => ({
-  address: p?.address || '',
-  state: p?.state || '',
-  district: p?.district || '',
-});
-
 /** Card header line: the picked address, falling back to legacy city/location. */
 const projectAddress = (p: any): string =>
   (p.address || '').trim() || p.location || p.city || '';
 
-/** "District, State" line; legacy city/location for projects not yet picked. */
+/** Card location: Area, District (State intentionally hidden), for converted
+ *  leads and uploaded projects alike; legacy city/location as fallback. */
 const projectLocationLabel = (p: any): string =>
-  [p.district, p.state].filter(Boolean).join(', ') || p.city || p.location || '';
+  [p.area, p.district].map((part) => String(part || '').trim()).filter(Boolean).join(', ')
+  || p.city || p.location || '';
 
 function fmtSize(bytes: any): string {
   const n = Number(bytes || 0);
@@ -199,8 +197,12 @@ function useProjectFileUrl(leadId: string, fileId: string | null) {
 function StatusPill({ status, className = '' }: { status: ProjectStatus; className?: string }) {
   const style = status === 'COMPLETED'
     ? 'bg-green-100 text-green-800 ring-green-200'
-    : 'bg-amber-100 text-amber-800 ring-amber-200';
-  const dot = status === 'COMPLETED' ? 'bg-green-600' : 'bg-amber-500';
+    : status === 'ON_HOLD'
+      ? 'bg-purple-100 text-purple-800 ring-purple-200'
+      : 'bg-amber-100 text-amber-800 ring-amber-200';
+  const dot = status === 'COMPLETED'
+    ? 'bg-green-600'
+    : status === 'ON_HOLD' ? 'bg-purple-600' : 'bg-amber-500';
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ring-1 ${style} ${className}`}>
       <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
@@ -637,26 +639,27 @@ export function ProjectList() {
   const [items, setItems] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [summary, setSummary] = useState({
-    total: 0, ongoing: 0, completed: 0,
+    total: 0, ongoing: 0, completed: 0, on_hold: 0,
     under_amc: 0, not_under_amc: 0,
-    total_value: 0, ongoing_value: 0, completed_value: 0,
+    total_value: 0, ongoing_value: 0, completed_value: 0, on_hold_value: 0,
     under_amc_value: 0, not_under_amc_value: 0,
   });
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [amcFilter, setAmcFilter] = useState('');
-  // Advanced Filters panel (collapsible): state/district/product/configuration/cars.
+  // Advanced Filters panel (collapsible): state/district/area/product/configuration/cars.
   const [showFilters, setShowFilters] = useState(false);
   const [stateFilter, setStateFilter] = useState('');
   const [districtFilter, setDistrictFilter] = useState('');
+  const [areaFilter, setAreaFilter] = useState('');
   const [productFilter, setProductFilter] = useState('');
   const [configFilter, setConfigFilter] = useState('');
   const [carsMin, setCarsMin] = useState('');
   const [carsMax, setCarsMax] = useState('');
   const [filterOptions, setFilterOptions] = useState<{
-    states: string[]; districts: string[];
+    states: string[]; districts: string[]; areas: string[];
     products: { id: string; name: string }[]; configurations: string[];
-  }>({ states: [], districts: [], products: [], configurations: [] });
+  }>({ states: [], districts: [], areas: [], products: [], configurations: [] });
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -666,11 +669,6 @@ export function ProjectList() {
   // draft text for that project.
   const [editingContactId, setEditingContactId] = useState<string | null>(null);
   const [contactDrafts, setContactDrafts] = useState<Record<string, string>>({});
-  // Which project's Address/State/District is being edited (admin only),
-  // plus a draft per project, mirroring the Contact Person editor.
-  const [editingLocationId, setEditingLocationId] = useState<string | null>(null);
-  const [locationDrafts, setLocationDrafts] = useState<Record<string, LocationDraft>>({});
-  const [locationBusy, setLocationBusy] = useState('');
   // Which project's AMC is being edited (admin, Completed only), like Contact.
   const [editingAmcId, setEditingAmcId] = useState<string | null>(null);
   const [amcDrafts, setAmcDrafts] = useState<Record<string, AmcDraft>>({});
@@ -700,22 +698,24 @@ export function ProjectList() {
   } | null>(null);
 
   // Filter options come from the projects themselves; districts follow the
-  // selected state (picked from the data, not the full india-state-district list).
+  // selected state and areas follow the selected state/district (picked from
+  // the data, not the full india-state-district list).
   useEffect(() => {
     let cancelled = false;
-    api.get('/projects/filters', { params: { state: stateFilter } })
+    api.get('/projects/filters', { params: { state: stateFilter, district: districtFilter } })
       .then((r) => {
         if (cancelled) return;
         setFilterOptions({
           states: r.data.states || [],
           districts: r.data.districts || [],
+          areas: r.data.areas || [],
           products: r.data.products || [],
           configurations: r.data.configurations || [],
         });
       })
       .catch(() => { /* panel just shows empty options */ });
     return () => { cancelled = true; };
-  }, [stateFilter]);
+  }, [stateFilter, districtFilter]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -725,7 +725,7 @@ export function ProjectList() {
       api.get('/projects', {
         params: {
           search, project_status: statusFilter, amc_status: amcFilter,
-          state: stateFilter, district: districtFilter,
+          state: stateFilter, district: districtFilter, area: areaFilter,
           configuration: configFilter, product: productFilter,
           cars_min: carsMin, cars_max: carsMax,
           page, size: SIZE,
@@ -736,9 +736,9 @@ export function ProjectList() {
           setItems(r.data.items || []);
           setTotal(r.data.total ?? 0);
           setSummary({
-            total: 0, ongoing: 0, completed: 0,
+            total: 0, ongoing: 0, completed: 0, on_hold: 0,
             under_amc: 0, not_under_amc: 0,
-            total_value: 0, ongoing_value: 0, completed_value: 0,
+            total_value: 0, ongoing_value: 0, completed_value: 0, on_hold_value: 0,
             under_amc_value: 0, not_under_amc_value: 0,
             ...(r.data.summary || {}),
           });
@@ -752,7 +752,7 @@ export function ProjectList() {
         .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     }, 300);
     return () => { clearTimeout(t); ctrl.abort(); };
-  }, [search, statusFilter, amcFilter, stateFilter, districtFilter, configFilter, productFilter, carsMin, carsMax, page, refreshKey]);
+  }, [search, statusFilter, amcFilter, stateFilter, districtFilter, areaFilter, configFilter, productFilter, carsMin, carsMax, page, refreshKey]);
 
   const loadFiles = useCallback(async (leadId: string) => {
     setFilesLoading(true);
@@ -777,7 +777,7 @@ export function ProjectList() {
       const res = await api.get('/projects/export', {
         params: {
           format, search, project_status: statusFilter, amc_status: amcFilter,
-          state: stateFilter, district: districtFilter,
+          state: stateFilter, district: districtFilter, area: areaFilter,
           configuration: configFilter, product: productFilter,
           cars_min: carsMin, cars_max: carsMax,
         },
@@ -819,7 +819,7 @@ export function ProjectList() {
     const optimisticAmc = value === 'COMPLETED'
       && asStatus(previous) !== 'COMPLETED'
       ? { amc_status: 'UNDER_AMC', amc_end_date: plusOneYearISO() }
-      : value === 'ONGOING'
+      : (value === 'ONGOING' || value === 'ON_HOLD')
         ? { amc_status: 'NOT_UNDER_AMC', amc_end_date: null }
         : prevAmc;
     setItems((current) => current.map((it) => (it.id === project.id
@@ -989,65 +989,6 @@ export function ProjectList() {
     setEditingContactId(null);
   };
 
-  /** Persist Address/State/District for a project (admin only). */
-  const persistLocation = async (project: any, draft: LocationDraft): Promise<boolean> => {
-    const key = `${project.id}:location`;
-    setLocationBusy(key);
-    setError('');
-    try {
-      const r = await api.patch(`/projects/${project.id}/location`, draft);
-      setItems((current) => current.map((it) => (it.id === project.id
-        ? {
-          ...it,
-          address: r.data.address ?? draft.address,
-          state: r.data.state ?? draft.state,
-          district: r.data.district ?? draft.district,
-        }
-        : it)));
-      return true;
-    } catch (e: any) {
-      setError(apiErrorMessage(e, 'Could not save location details.'));
-      return false;
-    } finally {
-      setLocationBusy('');
-    }
-  };
-
-  const startEditLocation = (project: any) => {
-    setLocationDrafts((cur) => ({ ...cur, [project.id]: locationDraftOf(project) }));
-    setEditingLocationId(project.id);
-  };
-
-  const cancelEditLocation = () => setEditingLocationId(null);
-
-  /** Save a Location edit; the editor stays open on failure. */
-  const saveLocationEdit = async (project: any) => {
-    const raw = locationDrafts[project.id] ?? locationDraftOf(project);
-    const draft: LocationDraft = {
-      address: raw.address.trim(),
-      state: raw.state.trim(),
-      district: raw.district.trim(),
-    };
-    if (draft.address.length > 500) {
-      setError('You have entered wrong Address — too long (max 500 characters)');
-      return;
-    }
-    if (draft.district && !draft.state) {
-      setError('You have entered wrong District — select a State first');
-      return;
-    }
-    const current = locationDraftOf(project);
-    const unchanged = draft.address === current.address.trim()
-      && draft.state === current.state.trim()
-      && draft.district === current.district.trim();
-    if (unchanged) {
-      setEditingLocationId(null);
-      return;
-    }
-    const ok = await persistLocation(project, draft);
-    if (ok) setEditingLocationId(null);
-  };
-
   const onPickFiles = async (picked: FileList | null) => {
     if (!picked || picked.length === 0 || !selected) return;
     const list = Array.from(picked);
@@ -1117,8 +1058,14 @@ export function ProjectList() {
     if (f.district.trim() && !f.state.trim()) {
       errors.push('You have entered wrong District — select a State first');
     }
+    if (f.area.trim() && !f.district.trim()) {
+      errors.push('You have entered wrong Area — select a District first');
+    }
+    if (f.area.trim().length > 200) {
+      errors.push('You have entered wrong Area — too long (max 200 characters)');
+    }
     if (!PROJECT_STATUSES.includes(f.project_status)) {
-      errors.push('Project status must be one of: ONGOING, COMPLETED');
+      errors.push(`Project status must be one of: ${PROJECT_STATUSES.join(', ')}`);
     }
     return errors;
   };
@@ -1158,6 +1105,7 @@ export function ProjectList() {
         address: addForm.address.trim(),
         state: addForm.state.trim(),
         district: addForm.district.trim(),
+        area: addForm.area.trim(),
         number_of_cars: addForm.number_of_cars.trim(),
         product_name: addForm.product_name,
         quotation_value: addForm.quotation_value.trim() === '' ? null : Number(addForm.quotation_value.trim()),
@@ -1212,12 +1160,13 @@ export function ProjectList() {
 
   const pages = Math.max(1, Math.ceil(total / SIZE));
 
-  const advCount = [stateFilter, districtFilter, productFilter, configFilter, carsMin, carsMax]
+  const advCount = [stateFilter, districtFilter, areaFilter, productFilter, configFilter, carsMin, carsMax]
     .filter((v) => v !== '').length;
 
   const clearAdvancedFilters = () => {
     setStateFilter('');
     setDistrictFilter('');
+    setAreaFilter('');
     setProductFilter('');
     setConfigFilter('');
     setCarsMin('');
@@ -1226,19 +1175,31 @@ export function ProjectList() {
     setPage(1);
   };
 
-  // KPI tiles in Dashboard tile colours (solid fills, white text): tall
-  // Total Projects (left) and Total Project Value (right) tiles flank two
-  // labelled groups in the middle — Progress, then AMC kept separate.
-  const kpiTiles = [
-    { kind: 'none' as const, key: '', label: 'Total Projects', value: summary.total, sub: 'Converted leads', icon: '📁', bg: 'bg-[#1e3a5f]', text: 'text-white' },
-    { kind: 'progress' as const, key: 'ONGOING', label: 'OnGoing', value: summary.ongoing, sub: `₹${moneyCell(summary.ongoing_value)} in progress`, icon: '⏳', bg: 'bg-[#E8890C]', text: 'text-white' },
-    { kind: 'progress' as const, key: 'COMPLETED', label: 'Completed', value: summary.completed, sub: `₹${moneyCell(summary.completed_value)} delivered`, icon: '🏆', bg: 'bg-[#16A34A]', text: 'text-white' },
-    { kind: 'amc' as const, key: 'UNDER_AMC', label: 'Under AMC', value: summary.under_amc, sub: `₹${moneyCell(summary.under_amc_value)} in AMC term`, icon: '🛡️', bg: 'bg-[#0e7490]', text: 'text-white' },
-    { kind: 'amc' as const, key: 'NOT_UNDER_AMC', label: 'Not under AMC', value: summary.not_under_amc, sub: `₹${moneyCell(summary.not_under_amc_value)} not under AMC`, icon: '🚫', bg: 'bg-[#DC2626]', text: 'text-white' },
-    { kind: 'none' as const, key: '', label: 'Total Project Value', value: `₹${moneyCell(summary.total_value)}`, sub: 'All converted projects', icon: '₹', bg: 'bg-[#7C3AED]', text: 'text-white' },
+  // Compact dashboard layout. Total = OnGoing + Completed + On Hold;
+  // Completed = Under AMC + Not under AMC.
+  const totalProjectsTile = {
+    kind: 'none' as const, key: '', label: 'Total Projects', value: summary.total,
+    sub: `${summary.ongoing} OnGoing · ${summary.completed} Completed · ${summary.on_hold} On Hold`,
+    icon: '📁', bg: 'bg-[#0F3D4C]', text: 'text-white',
+  };
+  const progressTiles = [
+    { kind: 'progress' as const, key: 'ONGOING', label: 'OnGoing', value: summary.ongoing, sub: `₹${moneyCell(summary.ongoing_value)} in progress`, icon: '⏳', bg: 'bg-[#C56A12]', text: 'text-white' },
+    { kind: 'progress' as const, key: 'COMPLETED', label: 'Completed', value: summary.completed, sub: `₹${moneyCell(summary.completed_value)} delivered`, icon: '🏆', bg: 'bg-[#0F7A4A]', text: 'text-white' },
+    { kind: 'progress' as const, key: 'ON_HOLD', label: 'On Hold', value: summary.on_hold, sub: `₹${moneyCell(summary.on_hold_value)} on hold`, icon: '⏸️', bg: 'bg-[#5B4B8A]', text: 'text-white' },
   ];
+  const amcTiles = [
+    { kind: 'amc' as const, key: 'UNDER_AMC', label: 'Under AMC', value: summary.under_amc, sub: `₹${moneyCell(summary.under_amc_value)} in AMC term`, icon: '🛡️', bg: 'bg-[#1F5F8B]', text: 'text-white' },
+    { kind: 'amc' as const, key: 'NOT_UNDER_AMC', label: 'Not under AMC', value: summary.not_under_amc, sub: `₹${moneyCell(summary.not_under_amc_value)} not under AMC`, icon: '🚫', bg: 'bg-[#9F3A4A]', text: 'text-white' },
+  ];
+  const totalValueTile = { kind: 'none' as const, key: '', label: 'Total Project Value', value: `₹${moneyCell(summary.total_value)}`, sub: 'All converted projects', icon: '₹', bg: 'bg-[#1E4D7B]', text: 'text-white' };
+  const onHoldValueTile = { kind: 'none' as const, key: '', label: 'On Hold Project Value', value: `₹${moneyCell(summary.on_hold_value)}`, sub: 'Value of on-hold projects', icon: '⏸️', bg: 'bg-[#6B4C7A]', text: 'text-white' };
 
-  const renderKpiTile = (kpi: (typeof kpiTiles)[number], tall = false) => {
+  const renderKpiTile = (
+    kpi: typeof totalProjectsTile | (typeof progressTiles)[number]
+      | (typeof amcTiles)[number] | typeof totalValueTile | typeof onHoldValueTile,
+    tall = false,
+    fill = true,
+  ) => {
     const clickable = kpi.kind !== 'none';
     const active = kpi.kind === 'progress'
       ? statusFilter === kpi.key
@@ -1252,9 +1213,16 @@ export function ProjectList() {
           if (kpi.kind === 'progress') { setStatusFilter(active ? '' : kpi.key); setPage(1); }
           if (kpi.kind === 'amc') { setAmcFilter(active ? '' : kpi.key); setPage(1); }
         }}
-        className={`block h-full w-full min-w-0 rounded-xl text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-graphite-900 ${active ? 'ring-2 ring-offset-2 ring-graphite-900' : ''} ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
+        className={`block w-full min-w-0 rounded-xl text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-graphite-900 ${fill ? 'h-full' : ''} ${active ? 'ring-2 ring-offset-2 ring-graphite-900' : ''} ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
       >
-        <KpiCard label={kpi.label} value={kpi.value} sub={kpi.sub} icon={kpi.icon} tall={tall} tileBg={kpi.bg} tileText={kpi.text} />
+        <div className={`card flex h-full w-full min-w-0 flex-col items-center justify-center gap-2 border-transparent p-4 text-center text-white shadow-sm ${kpi.bg} ${tall ? 'min-h-[11rem] py-6' : ''}`}>
+          <div className="flex max-w-full items-center justify-center gap-2">
+            {kpi.icon && <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/15 text-base">{kpi.icon}</span>}
+            <span className="min-w-0 break-words text-xs font-bold uppercase leading-4 tracking-wider">{kpi.label}</span>
+          </div>
+          <div className={`min-w-0 max-w-full break-words text-center font-extrabold tabular-nums leading-tight ${tall ? 'text-3xl' : 'text-2xl'}`}>{kpi.value}</div>
+          {kpi.sub && <div className="min-w-0 max-w-full break-words text-center text-xs leading-snug text-white/80">{kpi.sub}</div>}
+        </div>
       </button>
     );
   };
@@ -1264,7 +1232,7 @@ export function ProjectList() {
       <PageHeader
         title="Project List"
         subtitle={isAdmin
-          ? 'Converted leads showcased as projects. Track progress (OnGoing / Completed) and AMC status (Under AMC / Not under AMC) separately, and attach project photos and audio.'
+          ? 'Converted leads showcased as projects. Track progress (OnGoing / Completed / On Hold) and AMC status (Under AMC / Not under AMC) separately, and attach project photos and audio.'
           : 'All converted leads as projects (view only). Photos and audio uploaded by the admin appear here.'}
         actions={(
           <div className="flex flex-wrap gap-2">
@@ -1311,28 +1279,31 @@ export function ProjectList() {
       )}
 
       <div className="grid min-w-0 grid-cols-1 items-stretch gap-3 sm:gap-4 lg:grid-cols-[1.15fr_2fr_1.15fr] mb-5">
-        {renderKpiTile(kpiTiles[0], true)}
+        <div className="min-h-0">{renderKpiTile(totalProjectsTile, true)}</div>
         <div className="flex h-full min-w-0 flex-col gap-3 sm:gap-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <p className="text-[11px] font-bold uppercase tracking-wider text-graphite-500">Progress</p>
-            <div className="grid flex-1 grid-cols-2 gap-3 sm:gap-4">
-              {kpiTiles.slice(1, 3).map((kpi) => renderKpiTile(kpi))}
+            <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+              {progressTiles.map((kpi) => renderKpiTile(kpi))}
             </div>
           </div>
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <p className="text-[11px] font-bold uppercase tracking-wider text-graphite-500">AMC (completed projects)</p>
             <div className="grid flex-1 grid-cols-2 gap-3 sm:gap-4">
-              {kpiTiles.slice(3, 5).map((kpi) => renderKpiTile(kpi))}
+              {amcTiles.map((kpi) => renderKpiTile(kpi))}
             </div>
           </div>
         </div>
-        {renderKpiTile(kpiTiles[5], true)}
+        <div className="flex h-full min-w-0 flex-col gap-3 sm:gap-4">
+          <div className="min-h-0 flex-1">{renderKpiTile(totalValueTile)}</div>
+          <div className="min-h-0 flex-1">{renderKpiTile(onHoldValueTile)}</div>
+        </div>
       </div>
 
       <div className="flex min-w-0 flex-col gap-3 mb-4 lg:flex-row lg:items-center">
         <input
           className="input flex-1 min-w-0 min-h-[44px]"
-          placeholder="🔍 Search customer, company, phone, enquiry, location…"
+          placeholder="🔍 Search customer, company, phone, enquiry, state, district, area…"
           value={search}
           onChange={(e) => { setSearch(e.target.value); setPage(1); }}
         />
@@ -1343,6 +1314,7 @@ export function ProjectList() {
               { value: '', label: `All (${summary.total})` },
               { value: 'ONGOING', label: `OnGoing (${summary.ongoing})` },
               { value: 'COMPLETED', label: `Completed (${summary.completed})` },
+              { value: 'ON_HOLD', label: `On Hold (${summary.on_hold})` },
             ]).map((opt) => (
               <button
                 key={opt.value || 'ALL'}
@@ -1394,7 +1366,7 @@ export function ProjectList() {
                 className="input w-full mt-1 min-h-[44px]"
                 value={stateFilter}
                 aria-label="Filter by state"
-                onChange={(e) => { setStateFilter(e.target.value); setDistrictFilter(''); setPage(1); }}
+                onChange={(e) => { setStateFilter(e.target.value); setDistrictFilter(''); setAreaFilter(''); setPage(1); }}
               >
                 <option value="">All states</option>
                 {filterOptions.states.map((s) => (
@@ -1408,11 +1380,25 @@ export function ProjectList() {
                 className="input w-full mt-1 min-h-[44px]"
                 value={districtFilter}
                 aria-label="Filter by district"
-                onChange={(e) => { setDistrictFilter(e.target.value); setPage(1); }}
+                onChange={(e) => { setDistrictFilter(e.target.value); setAreaFilter(''); setPage(1); }}
               >
                 <option value="">All districts</option>
                 {filterOptions.districts.map((d) => (
                   <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block min-w-0">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-graphite-500">Areas</span>
+              <select
+                className="input w-full mt-1 min-h-[44px]"
+                value={areaFilter}
+                aria-label="Filter by area"
+                onChange={(e) => { setAreaFilter(e.target.value); setPage(1); }}
+              >
+                <option value="">All areas</option>
+                {filterOptions.areas.map((a) => (
+                  <option key={a} value={a}>{a}</option>
                 ))}
               </select>
             </label>
@@ -1520,10 +1506,12 @@ export function ProjectList() {
           <span className="font-medium text-graphite-800">{total}</span> projects
           {statusFilter === 'ONGOING' && ' in progress'}
           {statusFilter === 'COMPLETED' && ' completed'}
+          {statusFilter === 'ON_HOLD' && ' on hold'}
           {amcFilter === 'UNDER_AMC' && ' under AMC'}
           {amcFilter === 'NOT_UNDER_AMC' && ' not under AMC'}
           {stateFilter && ` · ${stateFilter}`}
           {districtFilter && ` · ${districtFilter}`}
+          {areaFilter && ` · ${areaFilter}`}
         </p>
       )}
 
@@ -1559,8 +1547,6 @@ export function ProjectList() {
           {items.map((p) => {
             const status = asStatus(p.project_status);
             const cars = p.quantity_num ?? (p.quantity_raw || '—');
-            const locDraft = locationDrafts[p.id] ?? locationDraftOf(p);
-            const locBusy = locationBusy === `${p.id}:location`;
             const amc = asAmc(p);
             const amcDraft = amcDrafts[p.id] ?? amcDraftOf(p);
             const amcSaving = amcBusy === `${p.id}:amc`;
@@ -1585,77 +1571,6 @@ export function ProjectList() {
                         <span className="shrink-0 text-graphite-500">📍 Location</span>
                         <span className="min-w-0 text-right font-medium text-graphite-900 break-words">{projectLocationLabel(p) || '—'}</span>
                       </div>
-                      {isAdmin && editingLocationId !== p.id && (
-                        <div className="mt-1 text-right">
-                          <button
-                            type="button"
-                            className="btn-secondary !px-2 !py-1 text-xs"
-                            onClick={() => startEditLocation(p)}
-                          >
-                            Edit
-                          </button>
-                        </div>
-                      )}
-                      {isAdmin && editingLocationId === p.id && (
-                        <div className="mt-2 space-y-2 rounded-lg bg-white p-2 ring-1 ring-graphite-200">
-                          <label className="block">
-                            <span className="text-[11px] font-semibold uppercase tracking-wide text-graphite-500">Address</span>
-                            <input
-                              className="input !py-1.5 w-full text-sm"
-                              value={locDraft.address}
-                              disabled={locBusy}
-                              placeholder="Street / area address"
-                              onChange={(e) => setLocationDrafts((cur) => ({
-                                ...cur,
-                                [p.id]: { ...(cur[p.id] ?? locationDraftOf(p)), address: e.target.value },
-                              }))}
-                            />
-                          </label>
-                          <div>
-                            <span className="text-[11px] font-semibold uppercase tracking-wide text-graphite-500">State</span>
-                            <StateSelect
-                              id={`loc-state-${p.id}`}
-                              value={locDraft.state}
-                              disabled={locBusy}
-                              onChange={(s) => setLocationDrafts((cur) => ({
-                                ...cur,
-                                [p.id]: { ...(cur[p.id] ?? locationDraftOf(p)), state: s, district: '' },
-                              }))}
-                            />
-                          </div>
-                          <div>
-                            <span className="text-[11px] font-semibold uppercase tracking-wide text-graphite-500">District</span>
-                            <DistrictSelect
-                              id={`loc-district-${p.id}`}
-                              state={locDraft.state}
-                              value={locDraft.district}
-                              disabled={locBusy}
-                              onChange={(d) => setLocationDrafts((cur) => ({
-                                ...cur,
-                                [p.id]: { ...(cur[p.id] ?? locationDraftOf(p)), district: d },
-                              }))}
-                            />
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              className="btn-primary !px-4 !py-1.5 text-sm"
-                              disabled={locBusy}
-                              onClick={() => void saveLocationEdit(p)}
-                            >
-                              {locBusy ? 'Saving…' : 'Save'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-secondary !px-4 !py-1.5 text-sm"
-                              disabled={locBusy}
-                              onClick={() => cancelEditLocation()}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </div>
                     <div className="flex items-start justify-between gap-3">
                       <span className="shrink-0 text-graphite-500">🏭 Product</span>
@@ -2053,7 +1968,7 @@ export function ProjectList() {
               <StateSelect
                 id="add-project-state"
                 value={addForm.state}
-                onChange={(s) => setAddForm((f) => ({ ...f, state: s, district: '' }))}
+                onChange={(s) => setAddForm((f) => ({ ...f, state: s, district: '', area: '' }))}
               />
             ), 'Search and select a state')}
             {addField('District', (
@@ -2061,9 +1976,18 @@ export function ProjectList() {
                 id="add-project-district"
                 state={addForm.state}
                 value={addForm.district}
-                onChange={(d) => setAdd('district', d)}
+                onChange={(d) => setAddForm((f) => ({ ...f, district: d, area: '' }))}
               />
             ), 'Search and select a district')}
+            {addField('Areas', (
+              <AreaSelect
+                id="add-project-area"
+                state={addForm.state}
+                district={addForm.district}
+                value={addForm.area}
+                onChange={(a) => setAdd('area', a)}
+              />
+            ), 'Pick a main area of the district or type a custom area')}
             {addField('No. of Cars', (
               <>
                 <input

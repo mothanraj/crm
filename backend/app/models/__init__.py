@@ -94,11 +94,12 @@ class Lead(Base):
     company_name: Mapped[str] = mapped_column(Text, default="")
     location: Mapped[str] = mapped_column(Text, default="")
     city: Mapped[str] = mapped_column(Text, default="")
-    # Project List only: free-text address plus state/district picked from
+    # Project List only: free-text address plus state/district/area picked from
     # searchable dropdowns; "" for projects created before these fields.
     address: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     state: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     district: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    area: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     source_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("lead_sources.id"), nullable=True)
     product_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("products.id"), nullable=True)
     requirement: Mapped[str] = mapped_column(Text, default="")

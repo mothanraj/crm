@@ -1,7 +1,7 @@
 """Project List: converted leads presented as projects (admin sidebar).
 
 A project is a lead whose *current* status is "Converted" (and is_active).
-Each project carries a progress ``project_status`` of ONGOING/COMPLETED and a
+Each project carries a progress ``project_status`` of ONGOING/COMPLETED/ON_HOLD and a
 separate AMC status (UNDER_AMC/NOT_UNDER_AMC with an expiry date; completing
 a project starts a 1-year Under AMC term) that only an admin may change, plus
 image/audio files (stored
@@ -44,6 +44,7 @@ from app.services.lead_service import parse_enquiry_suffix, stop_followup_sla
 from app.services.normalize import is_valid_phone, norm_phone
 from app.services.pricing import apply_pricing_to_lead, round_money
 from app.services.project_export import build_project_excel, build_project_pdf
+from app.services.project_location import fill_lead_location
 from app.utils.storage import get_storage
 
 log = logging.getLogger(__name__)
@@ -51,12 +52,13 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 STATUS_CONVERTED = "Converted"
-# Progress is kept separate from AMC: a project is OnGoing or Completed,
-# and (once Completed) separately Under AMC or Not under AMC.
-PROJECT_STATUSES = ("ONGOING", "COMPLETED")
+# Progress is kept separate from AMC: a project is OnGoing, Completed or
+# On Hold, and (once Completed) separately Under AMC or Not under AMC.
+PROJECT_STATUSES = ("ONGOING", "COMPLETED", "ON_HOLD")
 PROJECT_STATUS_LABELS = {
     "ONGOING": "OnGoing",
     "COMPLETED": "Completed",
+    "ON_HOLD": "On Hold",
 }
 PROJECT_STATUS_ERROR = "Project status must be one of: " + ", ".join(PROJECT_STATUSES)
 AMC_STATUSES = ("UNDER_AMC", "NOT_UNDER_AMC")
@@ -224,21 +226,37 @@ def _base_query(db: Session, u: User, converted_id):
     return q
 
 
+def _fill_missing_locations(db: Session, q) -> None:
+    """Persist inferred state/district/area so cards, filters and search agree.
+
+    Converted CRM leads often only have city/location, and uploaded projects
+    may have a street address whose locality was never copied into area.
+    """
+    changed = False
+    for lead in q.all():
+        if fill_lead_location(lead):
+            changed = True
+    if changed:
+        db.commit()
+
+
 @router.get("/filters")
 def get_project_filters(
     db: Session = Depends(get_db), u: User = Depends(current_user),
-    state: str = "",
+    state: str = "", district: str = "",
 ):
     """Distinct filter options for the Advanced Filters panel.
 
-    States/districts/products/configurations are taken from current projects
-    only. Districts can be scoped to one state; configurations are the
-    individual saved configuration strings (parsed out of the JSON lists).
+    States/districts/areas/products/configurations are taken from current
+    projects only. Districts can be scoped to one state and areas to one
+    state/district; configurations are the individual saved configuration
+    strings (parsed out of the JSON lists).
     """
     if _role_name(u) not in ("ADMIN", "EMPLOYEE"):
         raise HTTPException(403, "Not allowed")
     converted_id = _converted_status_id(db)
     base_q = _base_query(db, u, converted_id)
+    _fill_missing_locations(db, base_q)
 
     states = [r[0] for r in base_q.with_entities(Lead.state)
               .filter(Lead.state != "")
@@ -248,6 +266,13 @@ def get_project_filters(
     if (state or "").strip():
         district_q = district_q.filter(Lead.state == state.strip())
     districts = [r[0] for r in district_q.distinct().order_by(Lead.district).all()]
+
+    area_q = base_q.with_entities(Lead.area).filter(Lead.area != "")
+    if (state or "").strip():
+        area_q = area_q.filter(Lead.state == state.strip())
+    if (district or "").strip():
+        area_q = area_q.filter(Lead.district == district.strip())
+    areas = [r[0] for r in area_q.distinct().order_by(Lead.area).all()]
 
     prod_ids = [r[0] for r in base_q.with_entities(Lead.product_id)
                 .filter(Lead.product_id.is_not(None)).distinct().all()]
@@ -267,6 +292,7 @@ def get_project_filters(
     return {
         "states": states,
         "districts": districts,
+        "areas": areas,
         "products": products,
         "configurations": sorted(config_values),
     }
@@ -276,7 +302,7 @@ def get_project_filters(
 def list_projects(
     db: Session = Depends(get_db), u: User = Depends(current_user),
     search: str = "", project_status: str = "", amc_status: str = "",
-    state: str = "", district: str = "", configuration: str = "",
+    state: str = "", district: str = "", area: str = "", configuration: str = "",
     product: str = "", cars_min: str = "", cars_max: str = "",
     page: int = 1, size: int = 20,
 ):
@@ -292,6 +318,7 @@ def list_projects(
         raise HTTPException(400, "Invalid amc_status filter")
     state_filter = (state or "").strip()
     district_filter = (district or "").strip()
+    area_filter = (area or "").strip()
     config_filter = (configuration or "").strip()
     product_filter = (product or "").strip()
     product_id_filter = None
@@ -313,6 +340,7 @@ def list_projects(
         except ValueError:
             raise HTTPException(400, "cars_max must be a number")
     converted_id = _converted_status_id(db)
+    _fill_missing_locations(db, _base_query(db, u, converted_id))
     today = _today()
 
     def _amc_filter_q(q):
@@ -347,6 +375,7 @@ def list_projects(
                 Lead.address.ilike(like, escape="\\"),
                 Lead.state.ilike(like, escape="\\"),
                 Lead.district.ilike(like, escape="\\"),
+                Lead.area.ilike(like, escape="\\"),
                 Lead.contact_person.ilike(like, escape="\\"),
                 Lead.configurations.ilike(like, escape="\\"),
             ))
@@ -359,6 +388,8 @@ def list_projects(
                 q = q.filter(Lead.state == state_filter)
             if district_filter:
                 q = q.filter(Lead.district == district_filter)
+            if area_filter:
+                q = q.filter(Lead.area == area_filter)
             if config_filter:
                 like_cfg = f"%{_escape_like(config_filter)}%"
                 q = q.filter(Lead.configurations.ilike(like_cfg, escape="\\"))
@@ -378,9 +409,10 @@ def list_projects(
     # and Under / Not under AMC counts stay meaningful while a filter is on.
     summary_q = scoped(apply_search=True, apply_status=False)
     summary = {
-        "total": 0, "ongoing": 0, "completed": 0,
+        "total": 0, "ongoing": 0, "completed": 0, "on_hold": 0,
         "under_amc": 0, "not_under_amc": 0,
         "total_value": 0, "ongoing_value": 0, "completed_value": 0,
+        "on_hold_value": 0,
         "under_amc_value": 0, "not_under_amc_value": 0,
     }
     value_rows = (
@@ -400,6 +432,9 @@ def list_projects(
         if key == "COMPLETED":
             summary["completed"] += count
             summary["completed_value"] += amount
+        elif key == "ON_HOLD":
+            summary["on_hold"] += count
+            summary["on_hold_value"] += amount
         else:
             summary["ongoing"] += count
             summary["ongoing_value"] += amount
@@ -424,7 +459,13 @@ def list_projects(
     q = scoped(apply_search=True, apply_status=True, apply_amc=True,
                apply_advanced=True)
     total = q.count()
-    rows = q.order_by(Lead.updated_at.desc(), Lead.id.desc()).offset((page - 1) * size).limit(size).all()
+    # Newest enquiry date first; projects with no enquiry date come last.
+    rows = (
+        q.order_by(Lead.enquiry_date.desc().nullslast(), Lead.id.desc())
+        .offset((page - 1) * size)
+        .limit(size)
+        .all()
+    )
 
     prod_ids = {r.product_id for r in rows if r.product_id}
     src_ids = {r.source_id for r in rows if r.source_id}
@@ -480,7 +521,7 @@ def list_projects(
 @router.get("/export")
 def export_projects(
     format: str = "excel", search: str = "", project_status: str = "",
-    amc_status: str = "", state: str = "", district: str = "",
+    amc_status: str = "", state: str = "", district: str = "", area: str = "",
     configuration: str = "", product: str = "", cars_min: str = "",
     cars_max: str = "",
     db: Session = Depends(get_db), u: User = Depends(current_user),
@@ -501,7 +542,7 @@ def export_projects(
     while True:
         result = list_projects(
             db=db, u=u, search=search, project_status=project_status,
-            amc_status=amc_status, state=state, district=district,
+            amc_status=amc_status, state=state, district=district, area=area,
             configuration=configuration, product=product,
             cars_min=cars_min, cars_max=cars_max, page=page, size=100,
         )
@@ -524,6 +565,8 @@ def export_projects(
         filters.append(f"State: {state.strip()}")
     if (district or "").strip():
         filters.append(f"District: {district.strip()}")
+    if (area or "").strip():
+        filters.append(f"Area: {area.strip()}")
     if (configuration or "").strip():
         filters.append(f"Configuration: {configuration.strip()}")
     if (product or "").strip():
@@ -571,6 +614,7 @@ def _project_dict(r: Lead, products: dict, sources: dict, employees: dict, conve
         "address": getattr(r, "address", "") or "",
         "state": getattr(r, "state", "") or "",
         "district": getattr(r, "district", "") or "",
+        "area": getattr(r, "area", "") or "",
         "contact_number": r.contact_number,
         "alternate_contact": r.alternate_contact or "",
         "email": r.email,
@@ -617,6 +661,7 @@ class ProjectCreate(BaseModel):
     address: str = ""
     state: str = ""
     district: str = ""
+    area: str = ""
     product_id: UUID | None = None
     product_name: str = ""
     quantity_raw: str = ""
@@ -647,6 +692,7 @@ def create_project(
     address = (body.address or "").strip()
     loc_state = (body.state or "").strip()
     loc_district = (body.district or "").strip()
+    loc_area = (body.area or "").strip()
     product_name = (body.product_name or "").strip()
     cars_raw = body.number_of_cars if body.number_of_cars is not None else body.quantity_raw
     project_status = (body.project_status or "").strip().upper()
@@ -681,6 +727,10 @@ def create_project(
 
     if loc_district and not loc_state:
         errors.append("District can only be selected with a State — pick a State first")
+    if loc_area and not loc_district:
+        errors.append("Area can only be selected with a District — pick a District first")
+    if len(loc_area) > 200:
+        errors.append("You have entered wrong Area — too long (max 200 characters)")
 
     if project_status not in PROJECT_STATUSES:
         errors.append(PROJECT_STATUS_ERROR)
@@ -733,6 +783,7 @@ def create_project(
         address=address,
         state=loc_state,
         district=loc_district,
+        area=loc_area,
         product_raw=prod.name if prod else product_name,
         quantity_raw=str(cars) if cars is not None else "",
         quantity_num=cars,
@@ -779,10 +830,10 @@ def set_project_status(
     lid: UUID, body: ProjectStatusIn,
     db: Session = Depends(get_db), u: User = Depends(admin_only),
 ):
-    """Set progress (OnGoing/Completed) and its automatic AMC effect.
+    """Set progress (OnGoing/Completed/On Hold) and its automatic AMC effect.
 
     Completing a project starts a 1-year Under AMC term; moving it back
-    to OnGoing clears AMC. Re-saving Completed keeps the current AMC.
+    to OnGoing or On Hold clears AMC. Re-saving Completed keeps the current AMC.
     """
     _require_admin(u)
     value = (body.project_status or "").strip().upper()
@@ -794,7 +845,7 @@ def set_project_status(
     if value == "COMPLETED" and previous != "COMPLETED":
         lead.amc_status = "UNDER_AMC"
         lead.amc_end_date = _plus_one_year(_today())
-    elif value == "ONGOING":
+    elif value in ("ONGOING", "ON_HOLD"):
         lead.amc_status = "NOT_UNDER_AMC"
         lead.amc_end_date = None
     db.commit()
@@ -850,6 +901,7 @@ class ProjectLocationIn(BaseModel):
     address: str = ""
     state: str = ""
     district: str = ""
+    area: str = ""
 
 
 @router.patch("/{lid}/location")
@@ -857,27 +909,34 @@ def set_project_location(
     lid: UUID, body: ProjectLocationIn,
     db: Session = Depends(get_db), u: User = Depends(admin_only),
 ):
-    """Replace a project's Address/State/District (admin only).
+    """Replace a project's Address/State/District/Area (admin only).
 
-    A district without a state is rejected (400) with nothing saved.
-    Blank values clear the fields.
+    A district without a state or an area without a district is rejected (400)
+    with nothing saved. Blank values clear the fields.
     """
     _require_admin(u)
     address = (body.address or "").strip()
     state = (body.state or "").strip()
     district = (body.district or "").strip()
+    area = (body.area or "").strip()
     if district and not state:
         raise HTTPException(400, "District can only be selected with a State — pick a State first")
+    if area and not district:
+        raise HTTPException(400, "Area can only be selected with a District — pick a District first")
+    if len(area) > 200:
+        raise HTTPException(400, "You have entered wrong Area — too long (max 200 characters)")
     lead = _project_for_user(db, lid, u)
     lead.address = address
     lead.state = state
     lead.district = district
+    lead.area = area
     db.commit()
     return {
         "id": str(lead.id),
         "address": lead.address or "",
         "state": lead.state or "",
         "district": lead.district or "",
+        "area": lead.area or "",
     }
 
 

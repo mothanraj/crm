@@ -118,9 +118,10 @@ def test_list_shows_only_active_converted_leads(env):
         str(env["conv_emp1_completed"].id), str(env["conv_emp2"].id), str(env["conv_unassigned"].id),
     }
     assert result["summary"] == {
-        "total": 3, "ongoing": 2, "completed": 1,
+        "total": 3, "ongoing": 2, "completed": 1, "on_hold": 0,
         "under_amc": 0, "not_under_amc": 1,
         "total_value": 150000, "ongoing_value": 0, "completed_value": 150000,
+        "on_hold_value": 0,
         "under_amc_value": 0, "not_under_amc_value": 150000,
     }
     by_id = {row["id"]: row for row in result["items"]}
@@ -132,6 +133,21 @@ def test_list_shows_only_active_converted_leads(env):
     assert by_id[str(env["conv_emp2"].id)]["primary_employee_name"] == "Emp Two"
 
 
+def test_list_orders_newest_enquiry_date_first(env):
+    db = env["db"]
+    env["conv_emp1_completed"].enquiry_date = date(2026, 6, 30)
+    env["conv_emp2"].enquiry_date = date(2026, 10, 30)
+    env["conv_unassigned"].enquiry_date = date(2026, 7, 8)
+    db.commit()
+
+    items = projects.list_projects(db=db, u=env["admin"])["items"]
+    assert [row["id"] for row in items] == [
+        str(env["conv_emp2"].id),
+        str(env["conv_unassigned"].id),
+        str(env["conv_emp1_completed"].id),
+    ]
+
+
 def test_list_employee_sees_all_projects(env):
     db = env["db"]
     # Employees see the same full converted list as admins (view-only).
@@ -140,9 +156,10 @@ def test_list_employee_sees_all_projects(env):
         str(env["conv_emp1_completed"].id), str(env["conv_emp2"].id), str(env["conv_unassigned"].id),
     }
     assert mine["summary"] == {
-        "total": 3, "ongoing": 2, "completed": 1,
+        "total": 3, "ongoing": 2, "completed": 1, "on_hold": 0,
         "under_amc": 0, "not_under_amc": 1,
         "total_value": 150000, "ongoing_value": 0, "completed_value": 150000,
+        "on_hold_value": 0,
         "under_amc_value": 0, "not_under_amc_value": 150000,
     }
 
@@ -174,6 +191,17 @@ def test_search_matches_detail_address_and_city(env):
     # Employees see all projects, so location search is not scoped to them.
     other_emp = projects.list_projects(db=db, u=env["emp1"], search="Main Road")
     assert _ids(other_emp) == {target}
+
+    # Converted CRM leads with only a city still expose state and district,
+    # and those parts are searchable.
+    filled = projects.list_projects(db=db, u=env["admin"], search="Tamil Nadu")
+    assert target in _ids(filled)
+    item = [i for i in filled["items"] if i["id"] == target][0]
+    assert item["state"] == "Tamil Nadu"
+    assert item["district"] == "Chennai"
+    assert item["area"] != "Chennai"
+    by_district = projects.list_projects(db=db, u=env["admin"], search="Chennai")
+    assert target in _ids(by_district)
 
 
 def test_project_status_change_admin_only(env):
@@ -208,6 +236,67 @@ def test_project_status_change_admin_only(env):
             env["follow_emp1"].id, projects.ProjectStatusIn(project_status="COMPLETED"), db, env["admin"],
         )
     assert err.value.status_code == 404
+
+
+def test_on_hold_project_status_summary_and_export(env):
+    db = env["db"]
+    out = projects.create_project(_project_body(
+        project_status="ON_HOLD", quotation_value=250000,
+        contact_number="9123456781",
+    ), db, env["admin"])
+    assert out["project_status"] == "ON_HOLD"
+    assert out["amc_status"] == "NOT_UNDER_AMC"
+    hold_id = str(out["id"])
+    stored = db.get(Lead, UUID(hold_id))
+    assert (stored.project_status, stored.amc_status, stored.amc_end_date) == (
+        "ON_HOLD", "NOT_UNDER_AMC", None,
+    )
+
+    listed = projects.list_projects(db=db, u=env["admin"])
+    assert listed["summary"]["on_hold"] == 1
+    assert listed["summary"]["on_hold_value"] == 250000
+    assert listed["summary"]["ongoing"] == 2
+    assert listed["summary"]["total"] == 4
+    assert listed["summary"]["total_value"] == 400000
+
+    filtered = projects.list_projects(db=db, u=env["admin"], project_status="ON_HOLD")
+    assert _ids(filtered) == {hold_id}
+
+    res = projects.export_projects(
+        format="excel", project_status="ON_HOLD", db=db, u=env["admin"],
+    )
+    ws = openpyxl.load_workbook(BytesIO(_collect_stream(res))).active
+    assert any("On Hold" in str(cell.value) for row in ws.iter_rows() for cell in row)
+
+    # Moving a Completed, Under AMC project to On Hold clears AMC.
+    done = env["conv_emp1_completed"]
+    projects.set_project_status(
+        done.id, projects.ProjectStatusIn(project_status="ONGOING"), db, env["admin"],
+    )
+    projects.set_project_status(
+        done.id, projects.ProjectStatusIn(project_status="COMPLETED"), db, env["admin"],
+    )
+    assert db.get(Lead, done.id).amc_status == "UNDER_AMC"
+    held = projects.set_project_status(
+        done.id, projects.ProjectStatusIn(project_status="on_hold"), db, env["admin"],
+    )
+    assert held["project_status"] == "ON_HOLD"
+    assert held["amc_status"] == "NOT_UNDER_AMC"
+    assert held["amc_end_date"] is None
+    assert db.get(Lead, done.id).amc_end_date is None
+
+    # Completing an On Hold project starts a fresh 1-year AMC term.
+    resumed = projects.set_project_status(
+        done.id, projects.ProjectStatusIn(project_status="COMPLETED"), db, env["admin"],
+    )
+    assert resumed["amc_status"] == "UNDER_AMC"
+    assert resumed["amc_end_date"] == str(projects._plus_one_year(projects._today()))
+
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_status(
+            done.id, projects.ProjectStatusIn(project_status="ON HOLD"), db, env["admin"],
+        )
+    assert err.value.status_code == 400
 
 
 def test_progress_and_amc_are_separate_terms(env):
@@ -390,7 +479,7 @@ def _export_sample_items():
             "customer_name": "Ravi", "company_name": "Acme",
             "contact_number": "9876543210", "email": "a@b.com",
             "city": "Chennai", "location": "", "product_name": "Two Post Stack Parking",
-            "address": "12 Anna Salai", "district": "Virudhunagar", "state": "Tamil Nadu",
+            "address": "12 Anna Salai", "area": "Sivakasi", "district": "Virudhunagar", "state": "Tamil Nadu",
             "quantity_num": 4, "quantity_raw": "4", "quotation_value": "2500000",
             "project_status": "ONGOING", "contact_person": "Ravi",
             "configurations": ["3x3 Ground -5"], "files_count": 2,
@@ -432,8 +521,8 @@ def test_project_export_excel_has_logo_and_table():
     assert ws.cell(6, 12).value == "Not under AMC"
     assert ws.cell(7, 11).value == "Completed"
     assert ws.cell(7, 12).value == "Under AMC (until 29-12-2027)"
-    # New pickers win over the legacy city; the legacy-only row falls back.
-    assert ws.cell(6, 7).value == "12 Anna Salai · Virudhunagar · Tamil Nadu"
+    # Location matches the card: Area, District. Legacy-only rows fall back.
+    assert ws.cell(6, 7).value == "Sivakasi, Virudhunagar"
     assert ws.cell(7, 7).value == "Trichy"
     assert ws.cell(7, 1).value in (None, "")
     assert ws.cell(7, 10).value is None
@@ -539,23 +628,25 @@ def test_project_location_save_search_and_validation(env):
     out = projects.set_project_location(
         lead.id,
         projects.ProjectLocationIn(
-            address=" 12 Anna Salai ", state="Tamil Nadu", district="Virudhunagar",
+            address=" 12 Anna Salai ", state="Tamil Nadu",
+            district="Virudhunagar", area=" Sivakasi ",
         ),
         db, env["admin"],
     )
     assert out == {
         "id": str(lead.id), "address": "12 Anna Salai",
-        "state": "Tamil Nadu", "district": "Virudhunagar",
+        "state": "Tamil Nadu", "district": "Virudhunagar", "area": "Sivakasi",
     }
 
-    # Search matches the new district/state fields.
-    for term in ("Virudhunagar", "Tamil Nadu", "Anna Salai"):
+    # Search matches the new area/district/state fields.
+    for term in ("Virudhunagar", "Tamil Nadu", "Anna Salai", "Sivakasi"):
         listed = projects.list_projects(db=db, u=env["admin"], search=term)
         assert str(lead.id) in _ids(listed), term
     item = [i for i in listed["items"] if i["id"] == str(lead.id)][0]
     assert item["address"] == "12 Anna Salai"
     assert item["state"] == "Tamil Nadu"
     assert item["district"] == "Virudhunagar"
+    assert item["area"] == "Sivakasi"
 
     # Employees are view-only on the Project List.
     with pytest.raises(projects.HTTPException) as err:
@@ -576,8 +667,22 @@ def test_project_location_save_search_and_validation(env):
     assert err.value.status_code == 400
     assert "District" in err.value.detail
     stored = db.get(Lead, lead.id)
-    assert (stored.address, stored.state, stored.district) == (
-        "12 Anna Salai", "Tamil Nadu", "Virudhunagar",
+    assert (stored.address, stored.state, stored.district, stored.area) == (
+        "12 Anna Salai", "Tamil Nadu", "Virudhunagar", "Sivakasi",
+    )
+
+    # An area without a district is rejected and changes nothing.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_location(
+            lead.id,
+            projects.ProjectLocationIn(state="Tamil Nadu", district="", area="Adyar"),
+            db, env["admin"],
+        )
+    assert err.value.status_code == 400
+    assert "Area" in err.value.detail
+    stored = db.get(Lead, lead.id)
+    assert (stored.address, stored.state, stored.district, stored.area) == (
+        "12 Anna Salai", "Tamil Nadu", "Virudhunagar", "Sivakasi",
     )
 
     # Non-converted leads are not projects.
@@ -589,12 +694,12 @@ def test_project_location_save_search_and_validation(env):
         )
     assert err.value.status_code == 404
 
-    # Blank clears all three.
+    # Blank clears all four.
     projects.set_project_location(
         lead.id, projects.ProjectLocationIn(), db, env["admin"],
     )
     stored = db.get(Lead, lead.id)
-    assert (stored.address, stored.state, stored.district) == ("", "", "")
+    assert (stored.address, stored.state, stored.district, stored.area) == ("", "", "", "")
 
 
 def test_upload_image_and_audio_admin_only(env):
@@ -778,30 +883,76 @@ def test_create_project_validation(env):
     assert db.query(Lead).count() == 5
 
 
-def test_create_project_with_address_state_district(env):
+def test_create_project_with_address_state_district_area(env):
     db = env["db"]
     out = projects.create_project(_project_body(
         city="", address=" 12 Anna Salai ",
-        state="Tamil Nadu", district="Virudhunagar",
+        state="Tamil Nadu", district="Chennai", area=" Adyar ",
     ), db, env["admin"])
     assert out["address"] == "12 Anna Salai"
     assert out["state"] == "Tamil Nadu"
-    assert out["district"] == "Virudhunagar"
+    assert out["district"] == "Chennai"
+    assert out["area"] == "Adyar"
 
     lead = db.get(Lead, UUID(out["id"]))
-    assert (lead.address, lead.state, lead.district) == (
-        "12 Anna Salai", "Tamil Nadu", "Virudhunagar",
+    assert (lead.address, lead.state, lead.district, lead.area) == (
+        "12 Anna Salai", "Tamil Nadu", "Chennai", "Adyar",
     )
 
     # A district without a state is rejected and creates nothing.
     count = db.query(Lead).count()
     with pytest.raises(projects.HTTPException) as err:
         projects.create_project(_project_body(
-            contact_number="9123456799", district="Virudhunagar",
+            contact_number="9123456799", district="Chennai",
         ), db, env["admin"])
     assert err.value.status_code == 400
     assert "District" in err.value.detail
     assert db.query(Lead).count() == count
+
+    # An area without a district is rejected and creates nothing.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.create_project(_project_body(
+            contact_number="9123456799", state="Tamil Nadu", area="Adyar",
+        ), db, env["admin"])
+    assert err.value.status_code == 400
+    assert "Area" in err.value.detail
+    assert db.query(Lead).count() == count
+
+
+def test_uploaded_project_area_filled_from_address(env):
+    db = env["db"]
+    lead = env["conv_unassigned"]
+    lead.is_added_project = True
+    lead.address = "Maraimalaiadigal Salai, Nellithope, Opp New bustand Pondichery"
+    lead.state = "Puducherry"
+    lead.district = "Puducherry"
+    lead.area = ""
+    db.commit()
+
+    listed = projects.list_projects(db=db, u=env["admin"], search="Nellithope")
+    assert str(lead.id) in _ids(listed)
+    item = [i for i in listed["items"] if i["id"] == str(lead.id)][0]
+    assert item["state"] == "Puducherry"
+    assert item["district"] == "Puducherry"
+    assert item["area"] == "Nellithope"
+
+
+def test_city_district_name_is_not_stored_as_area(env):
+    db = env["db"]
+    lead = env["conv_unassigned"]
+    lead.city = "Chennai"
+    lead.location = ""
+    lead.address = "AMC Rd, Near Bus Stand, Mendonsa Colony, Dindigul, Tamil Nadu 624003"
+    lead.state = ""
+    lead.district = ""
+    lead.area = "Chennai"
+    db.commit()
+
+    listed = projects.list_projects(db=db, u=env["admin"], search="Chennai")
+    item = [i for i in listed["items"] if i["id"] == str(lead.id)][0]
+    assert item["state"] == "Tamil Nadu"
+    assert item["district"] == "Chennai"
+    assert item["area"] == ""
 
 
 def test_create_project_custom_enquiry_number(env):
@@ -1112,12 +1263,12 @@ def _seed_filter_data(env):
     db = env["db"]
     prod = db.query(Product).first()
     emp2 = env["conv_emp2"]
-    emp2.state, emp2.district = "Tamil Nadu", "Virudhunagar"
+    emp2.state, emp2.district, emp2.area = "Tamil Nadu", "Virudhunagar", "Sivakasi"
     emp2.quantity_num = 4
     emp2.product_id = prod.id
     emp2.configurations = '["3x3 Ground -5"]'
     done = env["conv_emp1_completed"]
-    done.state, done.district = "Tamil Nadu", "Chennai"
+    done.state, done.district, done.area = "Tamil Nadu", "Chennai", "Adyar"
     done.quantity_num = 10
     done.configurations = '["2x2 Basement +2"]'
     unassigned = env["conv_unassigned"]
@@ -1134,13 +1285,19 @@ def test_get_project_filters_options(env):
     opts = projects.get_project_filters(db=db, u=env["admin"])
     assert opts["states"] == ["Kerala", "Tamil Nadu"]
     assert opts["districts"] == ["Chennai", "Kochi", "Virudhunagar"]
+    assert opts["areas"] == ["Adyar", "Sivakasi"]
     assert opts["products"] == [{"id": str(prod.id), "name": prod.name}]
     assert opts["configurations"] == ["2x2 Basement +2", "3x3 Ground -5"]
 
-    # Districts can be scoped to the selected state.
+    # Districts can be scoped to the selected state; areas to state/district.
     scoped = projects.get_project_filters(db=db, u=env["emp1"], state="Tamil Nadu")
     assert scoped["districts"] == ["Chennai", "Virudhunagar"]
+    assert scoped["areas"] == ["Adyar", "Sivakasi"]
     assert scoped["states"] == ["Kerala", "Tamil Nadu"]
+    scoped_area = projects.get_project_filters(
+        db=db, u=env["admin"], state="Tamil Nadu", district="Chennai",
+    )
+    assert scoped_area["areas"] == ["Adyar"]
 
 
 def test_list_advanced_filters(env):
@@ -1157,6 +1314,8 @@ def test_list_advanced_filters(env):
     assert ids(state="Kerala") == {unassigned}
     assert ids(district="Virudhunagar") == {emp2}
     assert ids(state="Tamil Nadu", district="Chennai") == {done}
+    assert ids(area="Adyar") == {done}
+    assert ids(state="Tamil Nadu", area="Sivakasi") == {emp2}
     assert ids(product=str(prod.id)) == {emp2}
     assert ids(configuration="3x3 Ground") == {emp2}
     assert ids(cars_min="5") == {done}

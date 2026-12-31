@@ -47,6 +47,7 @@ HEADERS = [
 PROJECT_STATUS_LABELS = {
     "ONGOING": "OnGoing",
     "COMPLETED": "Completed",
+    "ON_HOLD": "On Hold",
 }
 AMC_STATUS_LABELS = {
     "UNDER_AMC": "Under AMC",
@@ -130,20 +131,16 @@ def _amc_value(project: dict) -> str:
 
 
 def _location_value(project: dict) -> str:
-    # New Project List pickers first: Address · District · State.
-    parts: list[str] = []
-    for key in ("address", "district", "state"):
-        part = str(project.get(key) or "").strip()
-        if part and part not in parts:
-            parts.append(part)
-    if parts:
-        return " · ".join(parts)
-    # Projects created before the pickers keep their legacy city/location.
-    city = str(project.get("city") or "").strip()
-    location = str(project.get("location") or "").strip()
-    if city and location and city != location:
-        return f"{city} · {location}"
-    return city or location
+    # Same Location line as the project cards: Area, District.
+    parts = [
+        str(project.get(key) or "").strip()
+        for key in ("area", "district")
+    ]
+    label = ", ".join(part for part in parts if part)
+    if label:
+        return label
+    # Projects with neither area nor district keep the legacy city/location.
+    return str(project.get("city") or "").strip() or str(project.get("location") or "").strip()
 
 
 def project_rows(projects: list[dict]) -> list[list]:
