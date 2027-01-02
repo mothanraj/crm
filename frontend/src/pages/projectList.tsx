@@ -69,14 +69,30 @@ function asAmc(p: any): AmcStatus {
 
 type AmcDraft = { status: AmcStatus; endDate: string };
 
+/** Automatic AMC expiry (ISO): 1 year from Date Received (enquiry_date),
+ *  or 1 year from today when no Date Received is recorded. May already be
+ *  in the past for old enquiries — then the effective status reads Not
+ *  under AMC. */
+function autoAmcEndISO(p: any): string {
+  const received = String(p?.enquiry_date || '').slice(0, 10);
+  return received ? plusOneYearISO(received) : plusOneYearISO();
+}
+
+/** Suggested expiry in the manual AMC editor: the stored date while it is
+ *  still in the future, else the automatic Date-Received-based date while
+ *  that is still in the future, else '' (admin must pick a future date). */
+function defaultAmcEndISO(p: any): string {
+  const end = String(p?.amc_end_date || '').slice(0, 10);
+  if (end && end >= todayLocalISO()) return end;
+  const auto = autoAmcEndISO(p);
+  return auto >= todayLocalISO() ? auto : '';
+}
+
 function amcDraftOf(p: any): AmcDraft {
   const status = asAmc(p);
-  const end = String(p?.amc_end_date || '').slice(0, 10);
   return {
     status,
-    endDate: status === 'UNDER_AMC'
-      ? (end && end >= todayLocalISO() ? end : plusOneYearISO())
-      : '',
+    endDate: status === 'UNDER_AMC' ? defaultAmcEndISO(p) : '',
   };
 }
 
@@ -157,6 +173,20 @@ const projectAddress = (p: any): string =>
 const projectLocationLabel = (p: any): string =>
   [p.area, p.district].map((part) => String(part || '').trim()).filter(Boolean).join(', ')
   || p.city || p.location || '';
+
+/** Inline Location editor draft (admin only), mirroring the Contact editor. */
+type LocationDraft = { address: string; state: string; district: string; area: string };
+
+function locationDraftOf(p: any): LocationDraft {
+  return {
+    // Fall back to the legacy detail text so editing only the district
+    // does not wipe a converted lead's original address line.
+    address: p?.address || p?.location || '',
+    state: p?.state || '',
+    district: p?.district || '',
+    area: p?.area || '',
+  };
+}
 
 function fmtSize(bytes: any): string {
   const n = Number(bytes || 0);
@@ -392,6 +422,276 @@ function ProjectConfigurationBlock({ project, isAdmin, onAddConfig, onRemoveConf
           </button>
         </div>
       </Modal>
+    </>
+  );
+}
+
+/** Completion Certificate block for a project card, shown directly under
+ *  Configuration. Admins upload/replace/delete a single certificate (hard
+ *  2 MB cap, enforced in the browser and again on the server); everyone who
+ *  can see the project can view/download the saved file. The blob is
+ *  fetched only on View/Download click so the list does not pre-fetch a
+ *  file per card. */
+const CERTIFICATE_MAX_MB = 2;
+const CERTIFICATE_ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp';
+
+function ProjectCertificateBlock({ project, isAdmin, onChanged }: {
+  project: any;
+  isAdmin: boolean;
+  onChanged: () => void;
+}) {
+  const cert = project.certificate || null;
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [viewBusy, setViewBusy] = useState(false);
+  const [viewOpen, setViewOpen] = useState(false);
+  const [viewUrl, setViewUrl] = useState('');
+  const viewUrlRef = useRef('');
+
+  useEffect(() => () => {
+    if (viewUrlRef.current) URL.revokeObjectURL(viewUrlRef.current);
+  }, []);
+
+  const pick = async (picked: FileList | null) => {
+    const file = picked?.[0];
+    if (!file || !isAdmin) return;
+    if (file.size > CERTIFICATE_MAX_MB * 1024 * 1024) {
+      setError(`“${file.name}” is ${fmtSize(file.size)} — maximum size is ${CERTIFICATE_MAX_MB} MB.`);
+      if (inputRef.current) inputRef.current.value = '';
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      await api.post(`/projects/${project.id}/completion-certificate`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000,
+      });
+      onChanged();
+    } catch (e: any) {
+      setError(apiErrorMessage(e, 'Could not upload completion certificate.'));
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  const download = async () => {
+    if (!cert) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.get(`/projects/${project.id}/files/${cert.id}/content`, {
+        responseType: 'blob', params: { download: '1' }, timeout: 600000,
+      });
+      const objectUrl = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = cert.name || 'completion-certificate';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+    } catch (e: any) {
+      setError(apiErrorMessage(e, 'Download failed — please try again.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const view = async () => {
+    if (!cert) return;
+    setViewBusy(true);
+    setError('');
+    try {
+      const res = await api.get(`/projects/${project.id}/files/${cert.id}/content`, {
+        responseType: 'blob', timeout: 600000,
+      });
+      const objectUrl = URL.createObjectURL(res.data);
+      viewUrlRef.current = objectUrl;
+      setViewUrl(objectUrl);
+      setViewOpen(true);
+    } catch (e: any) {
+      setError(apiErrorMessage(e, 'Could not load the certificate — please try again.'));
+    } finally {
+      setViewBusy(false);
+    }
+  };
+
+  const closeView = () => {
+    setViewOpen(false);
+    if (viewUrlRef.current) {
+      URL.revokeObjectURL(viewUrlRef.current);
+      viewUrlRef.current = '';
+    }
+    setViewUrl('');
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.delete(`/projects/${project.id}/completion-certificate`);
+      setConfirmDelete(false);
+      onChanged();
+    } catch (e: any) {
+      setError(apiErrorMessage(e, 'Could not remove completion certificate.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isPdf = !!cert && (
+    String(cert.media_type || cert.content_type || '').includes('pdf')
+    || /\.pdf$/i.test(cert.name || '')
+  );
+
+  return (
+    <>
+    <div className="mt-4 rounded-xl border-2 border-amber-200 bg-amber-50/60 p-4">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="text-sm font-extrabold uppercase tracking-wider text-amber-800">
+          🏆 Completion Certificate
+        </div>
+        {isAdmin && (
+          <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700 ring-1 ring-amber-200">
+            Max {CERTIFICATE_MAX_MB} MB
+          </span>
+        )}
+      </div>
+
+      {isAdmin && (
+        <input
+          ref={inputRef}
+          type="file"
+          accept={CERTIFICATE_ACCEPT}
+          className="hidden"
+          onChange={(e) => void pick(e.target.files)}
+        />
+      )}
+
+      {cert ? (
+        <div className="rounded-lg border border-amber-100 bg-white px-3 py-2.5">
+          <p className="break-words text-[15px] font-medium text-amber-950" title={cert.name}>
+            📄 {cert.name}
+          </p>
+          <p className="mt-0.5 text-[11px] text-graphite-500">
+            {fmtSize(cert.size_bytes)}
+            {cert.uploaded_at ? ` · ${fmtDMY(cert.uploaded_at)}` : ''}
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn-secondary !px-3 !py-1.5 text-xs"
+              disabled={busy || viewBusy}
+              onClick={() => void view()}
+            >
+              {viewBusy ? 'Loading…' : '👁 View'}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary !px-3 !py-1.5 text-xs"
+              disabled={busy || viewBusy}
+              onClick={() => void download()}
+            >
+              {busy && !confirmDelete ? 'Working…' : '⬇ Download'}
+            </button>
+            {isAdmin && !confirmDelete && (
+              <>
+                <button
+                  type="button"
+                  className="btn-secondary !px-3 !py-1.5 text-xs"
+                  disabled={busy}
+                  onClick={() => inputRef.current?.click()}
+                >
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  className="btn-danger !px-3 !py-1.5 text-xs"
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  Delete
+                </button>
+              </>
+            )}
+            {isAdmin && confirmDelete && (
+              <>
+                <button
+                  type="button"
+                  className="btn-danger !px-3 !py-1.5 text-xs"
+                  disabled={busy}
+                  onClick={() => void remove()}
+                >
+                  {busy ? 'Deleting…' : 'Confirm delete'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary !px-3 !py-1.5 text-xs"
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : isAdmin ? (
+        <div>
+          <button
+            type="button"
+            className="btn-primary !px-4 !py-2 text-sm"
+            disabled={busy}
+            onClick={() => inputRef.current?.click()}
+          >
+            {busy ? 'Uploading…' : '📤 Upload certificate'}
+          </button>
+          <p className="mt-2 text-[11px] text-graphite-500">
+            PDF or image (JPG/PNG/WEBP), up to {CERTIFICATE_MAX_MB} MB.
+          </p>
+        </div>
+      ) : (
+        <p className="text-sm text-graphite-500">No completion certificate yet</p>
+      )}
+
+      {error && (
+        <p className="mt-2 break-words text-xs font-medium text-red-700">{error}</p>
+      )}
+    </div>
+    <Modal
+      open={viewOpen}
+      onClose={closeView}
+      title={`Completion Certificate — ${cert?.name || ''}`}
+      size="xl"
+    >
+      {viewUrl ? (
+        isPdf ? (
+          <iframe
+            src={viewUrl}
+            title={cert?.name || 'Completion certificate'}
+            className="h-[70vh] w-full rounded-lg bg-white"
+          />
+        ) : (
+          <img
+            src={viewUrl}
+            alt={cert?.name || 'Completion certificate'}
+            className="mx-auto max-h-[65vh] w-auto max-w-full rounded-lg bg-white object-contain"
+          />
+        )
+      ) : (
+        <div className="flex justify-center py-10"><Spinner /></div>
+      )}
+      <div className="mt-3 flex justify-end">
+        <button type="button" className="btn-secondary" onClick={closeView}>
+          Close
+        </button>
+      </div>
+    </Modal>
     </>
   );
 }
@@ -669,6 +969,10 @@ export function ProjectList() {
   // draft text for that project.
   const [editingContactId, setEditingContactId] = useState<string | null>(null);
   const [contactDrafts, setContactDrafts] = useState<Record<string, string>>({});
+  // Which project's Location is being edited (admin only), plus its draft.
+  const [editingLocationId, setEditingLocationId] = useState<string | null>(null);
+  const [locationDrafts, setLocationDrafts] = useState<Record<string, LocationDraft>>({});
+  const [locationBusy, setLocationBusy] = useState('');
   // Which project's AMC is being edited (admin, Completed only), like Contact.
   const [editingAmcId, setEditingAmcId] = useState<string | null>(null);
   const [amcDrafts, setAmcDrafts] = useState<Record<string, AmcDraft>>({});
@@ -818,7 +1122,7 @@ export function ProjectList() {
     // Optimistic AMC follows the new progress; the server response wins.
     const optimisticAmc = value === 'COMPLETED'
       && asStatus(previous) !== 'COMPLETED'
-      ? { amc_status: 'UNDER_AMC', amc_end_date: plusOneYearISO() }
+      ? { amc_status: 'UNDER_AMC', amc_end_date: autoAmcEndISO(project) }
       : (value === 'ONGOING' || value === 'ON_HOLD')
         ? { amc_status: 'NOT_UNDER_AMC', amc_end_date: null }
         : prevAmc;
@@ -879,9 +1183,9 @@ export function ProjectList() {
     const today = todayLocalISO();
     let endDate: string | null = null;
     if (draft.status === 'UNDER_AMC') {
-      endDate = draft.endDate || plusOneYearISO(today);
+      endDate = draft.endDate || autoAmcEndISO(project);
       if (endDate < today) {
-        setError('You have entered wrong AMC expiry — past dates are not allowed');
+        setError('Date Received + 1 year is already past — pick a future AMC expiry date');
         return;
       }
     }
@@ -987,6 +1291,70 @@ export function ProjectList() {
       return;
     }
     setEditingContactId(null);
+  };
+
+  /** Start editing a project's Location: seed the draft from stored values. */
+  const startEditLocation = (project: any) => {
+    setLocationDrafts((cur) => ({ ...cur, [project.id]: locationDraftOf(project) }));
+    setEditingLocationId(project.id);
+  };
+
+  const cancelEditLocation = () => setEditingLocationId(null);
+
+  /** Save a Location edit (admin only) via PATCH /projects/{id}/location.
+   *  Leaves edit mode only on success; on failure the editor stays open. */
+  const saveLocationEdit = async (project: any) => {
+    const draft = locationDrafts[project.id] ?? locationDraftOf(project);
+    const payload = {
+      address: draft.address.trim(),
+      state: draft.state.trim(),
+      district: draft.district.trim(),
+      area: draft.area.trim(),
+    };
+    if (payload.district && !payload.state) {
+      setError('District can only be selected with a State — pick a State first');
+      return;
+    }
+    if (payload.area && !payload.district) {
+      setError('Area can only be selected with a District — pick a District first');
+      return;
+    }
+    if (payload.address.length > 500) {
+      setError('You have entered wrong Address — too long (max 500 characters)');
+      return;
+    }
+    if (payload.area.length > 200) {
+      setError('You have entered wrong Area — too long (max 200 characters)');
+      return;
+    }
+    const current = locationDraftOf(project);
+    if (payload.address === current.address.trim()
+      && payload.state === current.state.trim()
+      && payload.district === current.district.trim()
+      && payload.area === current.area.trim()) {
+      setEditingLocationId(null);
+      return;
+    }
+    setLocationBusy(`${project.id}:location`);
+    setError('');
+    try {
+      const r = await api.patch(`/projects/${project.id}/location`, payload);
+      setItems((cur) => cur.map((it) => (it.id === project.id
+        ? {
+          ...it,
+          address: r.data.address ?? payload.address,
+          state: r.data.state ?? payload.state,
+          district: r.data.district ?? payload.district,
+          area: r.data.area ?? payload.area,
+          city: r.data.city ?? it.city,
+          location: r.data.location ?? it.location,
+        } : it)));
+      setEditingLocationId(null);
+    } catch (e: any) {
+      setError(apiErrorMessage(e, 'Could not save location details.'));
+    } finally {
+      setLocationBusy('');
+    }
   };
 
   const onPickFiles = async (picked: FileList | null) => {
@@ -1550,6 +1918,8 @@ export function ProjectList() {
             const amc = asAmc(p);
             const amcDraft = amcDrafts[p.id] ?? amcDraftOf(p);
             const amcSaving = amcBusy === `${p.id}:amc`;
+            const locDraft = locationDrafts[p.id] ?? locationDraftOf(p);
+            const locSaving = locationBusy === `${p.id}:location`;
             return (
               <article key={p.id} className="card group flex h-full min-w-0 flex-col overflow-hidden rounded-2xl transition-shadow hover:shadow-lg">
                 <ProjectCover project={p} isAdmin={isAdmin} onLogoChanged={() => setRefreshKey((k) => k + 1)} />
@@ -1569,8 +1939,100 @@ export function ProjectList() {
                     <div>
                       <div className="flex items-start justify-between gap-3">
                         <span className="shrink-0 text-graphite-500">📍 Location</span>
-                        <span className="min-w-0 text-right font-medium text-graphite-900 break-words">{projectLocationLabel(p) || '—'}</span>
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="min-w-0 text-right font-medium text-graphite-900 break-words">{projectLocationLabel(p) || '—'}</span>
+                          {isAdmin && editingLocationId !== p.id && (
+                            <button
+                              type="button"
+                              className="btn-secondary !px-2 !py-1 text-xs shrink-0"
+                              onClick={() => startEditLocation(p)}
+                            >
+                              Edit
+                            </button>
+                          )}
+                        </span>
                       </div>
+                      {isAdmin && editingLocationId === p.id && (
+                        <div className="mt-2 space-y-2 rounded-lg bg-white p-2 ring-1 ring-graphite-200 text-left">
+                          <label className="block">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-graphite-500">Address</span>
+                            <input
+                              id={`loc-address-${p.id}`}
+                              className="input !py-1.5 w-full text-sm mt-0.5"
+                              placeholder="Street / area address"
+                              value={locDraft.address}
+                              disabled={locSaving}
+                              onChange={(e) => setLocationDrafts((cur) => ({
+                                ...cur,
+                                [p.id]: { ...(cur[p.id] ?? locationDraftOf(p)), address: e.target.value },
+                              }))}
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-graphite-500">State</span>
+                            <span className="block mt-0.5">
+                              <StateSelect
+                                id={`loc-state-${p.id}`}
+                                value={locDraft.state}
+                                disabled={locSaving}
+                                onChange={(s) => setLocationDrafts((cur) => ({
+                                  ...cur,
+                                  [p.id]: { ...(cur[p.id] ?? locationDraftOf(p)), state: s, district: '', area: '' },
+                                }))}
+                              />
+                            </span>
+                          </label>
+                          <label className="block">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-graphite-500">District</span>
+                            <span className="block mt-0.5">
+                              <DistrictSelect
+                                id={`loc-district-${p.id}`}
+                                state={locDraft.state}
+                                value={locDraft.district}
+                                disabled={locSaving}
+                                onChange={(d) => setLocationDrafts((cur) => ({
+                                  ...cur,
+                                  [p.id]: { ...(cur[p.id] ?? locationDraftOf(p)), district: d, area: '' },
+                                }))}
+                              />
+                            </span>
+                          </label>
+                          <label className="block">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-graphite-500">Area</span>
+                            <span className="block mt-0.5">
+                              <AreaSelect
+                                id={`loc-area-${p.id}`}
+                                state={locDraft.state}
+                                district={locDraft.district}
+                                value={locDraft.area}
+                                disabled={locSaving}
+                                onChange={(a) => setLocationDrafts((cur) => ({
+                                  ...cur,
+                                  [p.id]: { ...(cur[p.id] ?? locationDraftOf(p)), area: a },
+                                }))}
+                              />
+                            </span>
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              className="btn-primary !px-4 !py-1.5 text-sm"
+                              disabled={locSaving}
+                              onClick={() => void saveLocationEdit(p)}
+                            >
+                              {locSaving ? 'Saving…' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary !px-4 !py-1.5 text-sm"
+                              disabled={locSaving}
+                              onClick={() => cancelEditLocation()}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-start justify-between gap-3">
                       <span className="shrink-0 text-graphite-500">🏭 Product</span>
@@ -1699,6 +2161,12 @@ export function ProjectList() {
                     onRemoveConfig={(cfg) => void removeConfiguration(p.id, cfg)}
                   />
 
+                  <ProjectCertificateBlock
+                    project={p}
+                    isAdmin={isAdmin}
+                    onChanged={() => setRefreshKey((k) => k + 1)}
+                  />
+
                   <div className="mt-auto pt-4">
                     <div className="flex flex-col sm:flex-row gap-2">
                       <div className="flex-1">
@@ -1765,7 +2233,7 @@ export function ProjectList() {
                                     status: next,
                                     endDate: next === 'UNDER_AMC'
                                       ? (amcDraft.endDate && amcDraft.endDate >= todayLocalISO()
-                                        ? amcDraft.endDate : plusOneYearISO())
+                                        ? amcDraft.endDate : defaultAmcEndISO(p))
                                       : '',
                                   },
                                 }));
@@ -1791,7 +2259,11 @@ export function ProjectList() {
                                 }))}
                               />
                               <span className="mt-0.5 block text-[11px] text-graphite-400">
-                                Defaults to 1 year from today; pick a custom date if needed.
+                                {p.enquiry_date
+                                  ? (autoAmcEndISO(p) >= todayLocalISO()
+                                    ? `Defaults to 1 year from Date Received (${fmtDMY(p.enquiry_date)}); pick a custom date if needed.`
+                                    : 'Date Received + 1 year has already passed — pick a future date.')
+                                  : 'No Date Received recorded — defaults to 1 year from today; pick a custom date if needed.'}
                               </span>
                             </label>
                           )}

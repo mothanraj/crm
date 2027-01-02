@@ -51,6 +51,15 @@ if ($left.Count -gt 0) {
 }
 
 Set-Location $BackendRoot
+
+# Apply pending DB migrations before starting, so local data (e.g. the AMC
+# backfill) never silently lags behind the code. No-op when already at head.
+Write-Host "Applying database migrations (alembic upgrade head) ..." -ForegroundColor Yellow
+& $Python -m alembic upgrade head
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Database migration failed (exit code $LASTEXITCODE). Fix the migration before starting the backend."
+}
+
 $args = @("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "$Port")
 if ($Reload) {
     $args += "--reload"

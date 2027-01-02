@@ -3,7 +3,7 @@
 A project is a lead whose *current* status is "Converted" (and is_active).
 Each project carries a progress ``project_status`` of ONGOING/COMPLETED/ON_HOLD and a
 separate AMC status (UNDER_AMC/NOT_UNDER_AMC with an expiry date; completing
-a project starts a 1-year Under AMC term) that only an admin may change, plus
+a project starts a 1-year Under AMC term counted from Date Received) that only an admin may change, plus
 image/audio files (stored
 as LeadDocument rows with
 document_type="ProjectMedia", streamed to disk under storage/projects/).
@@ -69,7 +69,11 @@ AMC_STATUS_LABELS = {
 AMC_STATUS_ERROR = "AMC status must be one of: " + ", ".join(AMC_STATUSES)
 PROJECT_DOC_TYPE = "ProjectMedia"
 PROJECT_LOGO_DOC_TYPE = "CompanyLogo"
+PROJECT_CERTIFICATE_DOC_TYPE = "CompletionCertificate"
 LOGO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+# Completion certificates are a single small document per project card.
+CERTIFICATE_MAX_BYTES = 2 * 1024 * 1024
+CERTIFICATE_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
 
 _MEDIA_OVERRIDES = {
     ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
@@ -87,6 +91,34 @@ def _plus_one_year(d: date) -> date:
         return d.replace(year=d.year + 1)
     except ValueError:  # 29 Feb -> 28 Feb next year
         return d.replace(year=d.year + 1, day=28)
+
+
+def _coerce_date(value) -> date | None:
+    """Coerce a date/datetime/ISO-string value to a plain date, else None."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _default_amc_end_date(received=None, fallback=None) -> date:
+    """Automatic 1-year AMC expiry: Date Received + 1 year.
+
+    Falls back to ``fallback`` (the completion date, or today when not
+    given) when no Date Received is recorded.
+    """
+    base = _coerce_date(received) or _coerce_date(fallback) or _today()
+    return _plus_one_year(base)
+
+
+def _amc_end_for_lead(lead, fallback=None) -> date:
+    return _default_amc_end_date(getattr(lead, "enquiry_date", None), fallback)
 
 
 def _progress_of(raw) -> str:
@@ -478,6 +510,7 @@ def list_projects(
     converted_at: dict = {}
     files_by_lead: dict = {lid: [] for lid in lead_ids}
     logos_by_lead: dict = {}
+    certs_by_lead: dict = {}
     if lead_ids:
         if converted_id is not None:
             hist = (
@@ -506,12 +539,21 @@ def list_projects(
         )
         for d in logo_docs:
             logos_by_lead.setdefault(d.lead_id, _doc_dict(d))
+        cert_docs = (
+            db.query(LeadDocument)
+            .filter(LeadDocument.lead_id.in_(lead_ids),
+                    LeadDocument.document_type == PROJECT_CERTIFICATE_DOC_TYPE)
+            .order_by(LeadDocument.uploaded_at.desc(), LeadDocument.id.desc())
+            .all()
+        )
+        for d in cert_docs:
+            certs_by_lead.setdefault(d.lead_id, _doc_dict(d))
 
     items = [
         _project_dict(
             r, products, sources, employees,
             converted_at.get(r.id) or r.updated_at, files_by_lead.get(r.id, []),
-            logos_by_lead.get(r.id),
+            logos_by_lead.get(r.id), certs_by_lead.get(r.id),
         )
         for r in rows
     ]
@@ -600,7 +642,7 @@ def export_projects(
     )
 
 
-def _project_dict(r: Lead, products: dict, sources: dict, employees: dict, converted_at=None, files=None, logo=None):
+def _project_dict(r: Lead, products: dict, sources: dict, employees: dict, converted_at=None, files=None, logo=None, certificate=None):
     files = files or []
     at = converted_at or r.updated_at
     return {
@@ -647,6 +689,7 @@ def _project_dict(r: Lead, products: dict, sources: dict, employees: dict, conve
         "files": files,
         "files_count": len(files),
         "logo": logo,
+        "certificate": certificate,
     }
 
 
@@ -767,9 +810,10 @@ def create_project(
     else:
         enquiry_number = None
 
-    # Creating directly as Completed starts a 1-year Under AMC term.
+    # Creating directly as Completed starts a 1-year Under AMC term
+    # counted from Date Received (creation date when none is recorded).
     amc_status = "UNDER_AMC" if project_status == "COMPLETED" else "NOT_UNDER_AMC"
-    amc_end_date = _plus_one_year(_today()) if project_status == "COMPLETED" else None
+    amc_end_date = _default_amc_end_date(body.enquiry_date, _today()) if project_status == "COMPLETED" else None
 
     lead = Lead(
         enquiry_number=enquiry_number,
@@ -832,7 +876,8 @@ def set_project_status(
 ):
     """Set progress (OnGoing/Completed/On Hold) and its automatic AMC effect.
 
-    Completing a project starts a 1-year Under AMC term; moving it back
+    Completing a project starts a 1-year Under AMC term counted from its
+    Date Received (completion date when none is recorded); moving it back
     to OnGoing or On Hold clears AMC. Re-saving Completed keeps the current AMC.
     """
     _require_admin(u)
@@ -844,7 +889,7 @@ def set_project_status(
     lead.project_status = value
     if value == "COMPLETED" and previous != "COMPLETED":
         lead.amc_status = "UNDER_AMC"
-        lead.amc_end_date = _plus_one_year(_today())
+        lead.amc_end_date = _amc_end_for_lead(lead, _today())
     elif value in ("ONGOING", "ON_HOLD"):
         lead.amc_status = "NOT_UNDER_AMC"
         lead.amc_end_date = None
@@ -869,9 +914,10 @@ def set_project_amc(
 ):
     """Manually set a Completed project's AMC (admin only).
 
-    Under AMC needs an expiry date: the admin-picked date, or today + 1
-    year when blank. Past dates are rejected with nothing saved. Not
-    under AMC clears the expiry date.
+    Under AMC needs an expiry date: the admin-picked date, or the automatic
+    term (Date Received + 1 year, completion date when none recorded) when
+    blank. Past dates are rejected with nothing saved. Not under AMC
+    clears the expiry date.
     """
     _require_admin(u)
     value = (body.amc_status or "").strip().upper()
@@ -881,9 +927,17 @@ def set_project_amc(
     if value == "UNDER_AMC" and _progress_of(lead.project_status) != "COMPLETED":
         raise HTTPException(400, "AMC starts after the project is Completed")
     if value == "UNDER_AMC":
-        end = body.amc_end_date or _plus_one_year(_today())
-        if end < _today():
-            raise HTTPException(400, "You have entered wrong AMC expiry — past dates are not allowed")
+        if body.amc_end_date:
+            end = body.amc_end_date
+            if end < _today():
+                raise HTTPException(400, "You have entered wrong AMC expiry — past dates are not allowed")
+        else:
+            end = _amc_end_for_lead(lead, _today())
+            if end < _today():
+                raise HTTPException(
+                    400,
+                    "Date Received + 1 year is already past — pick a future AMC expiry date",
+                )
         lead.amc_status = "UNDER_AMC"
         lead.amc_end_date = end
     else:
@@ -925,11 +979,17 @@ def set_project_location(
         raise HTTPException(400, "Area can only be selected with a District — pick a District first")
     if len(area) > 200:
         raise HTTPException(400, "You have entered wrong Area — too long (max 200 characters)")
+    if len(address) > 500:
+        raise HTTPException(400, "You have entered wrong Address — too long (max 500 characters)")
     lead = _project_for_user(db, lid, u)
     lead.address = address
     lead.state = state
     lead.district = district
     lead.area = area
+    # Keep the legacy lead fields in sync so an explicit clear sticks: the
+    # list backfills blank state/district/area from city/location/address.
+    lead.city = district
+    lead.location = address
     db.commit()
     return {
         "id": str(lead.id),
@@ -937,6 +997,8 @@ def set_project_location(
         "state": lead.state or "",
         "district": lead.district or "",
         "area": lead.area or "",
+        "city": lead.city or "",
+        "location": lead.location or "",
     }
 
 
@@ -1033,7 +1095,9 @@ def delete_added_project(
         db.query(LeadDocument)
         .filter(
             LeadDocument.lead_id == lead.id,
-            LeadDocument.document_type.in_((PROJECT_DOC_TYPE, PROJECT_LOGO_DOC_TYPE)),
+            LeadDocument.document_type.in_((
+                PROJECT_DOC_TYPE, PROJECT_LOGO_DOC_TYPE, PROJECT_CERTIFICATE_DOC_TYPE,
+            )),
         )
         .all()
     )
@@ -1161,6 +1225,73 @@ def delete_company_logo(
     return {"deleted": True}
 
 
+@router.post("/{lid}/completion-certificate")
+async def upload_completion_certificate(
+    lid: UUID, file: UploadFile = File(...),
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Upload or replace the project's Completion Certificate (admin only).
+
+    One certificate per project; re-uploading replaces the previous file.
+    The 2 MB cap is enforced while streaming to disk so an oversized upload
+    is rejected (HTTP 413) without being fully buffered.
+    """
+    _require_admin(u)
+    lead = _project_for_user(db, lid, u)
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in CERTIFICATE_EXTS:
+        raise HTTPException(400, "Completion certificate must be a PDF or image (JPG, PNG, WEBP)")
+    try:
+        path, size = await get_storage().save_stream(
+            str(lid), file.filename, file, CERTIFICATE_MAX_BYTES,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(413 if "too large" in msg.lower() else 400, msg)
+
+    previous = (
+        db.query(LeadDocument)
+        .filter_by(lead_id=lead.id, document_type=PROJECT_CERTIFICATE_DOC_TYPE)
+        .all()
+    )
+    for old in previous:
+        old_path = old.stored_path
+        db.delete(old)
+        _delete_stored_path(old_path)
+    doc = LeadDocument(
+        lead_id=lead.id, file_name=file.filename or "completion-certificate",
+        stored_path=path, content_type=file.content_type or "", size_bytes=size,
+        document_type=PROJECT_CERTIFICATE_DOC_TYPE, uploaded_by=u.id,
+    )
+    db.add(doc)
+    db.commit()
+    db.refresh(doc)
+    return _doc_dict(doc)
+
+
+@router.delete("/{lid}/completion-certificate")
+def delete_completion_certificate(
+    lid: UUID,
+    db: Session = Depends(get_db), u: User = Depends(admin_only),
+):
+    """Remove the project's Completion Certificate (admin only)."""
+    _require_admin(u)
+    lead = _project_for_user(db, lid, u)
+    docs = (
+        db.query(LeadDocument)
+        .filter_by(lead_id=lead.id, document_type=PROJECT_CERTIFICATE_DOC_TYPE)
+        .all()
+    )
+    if not docs:
+        raise HTTPException(404, "Completion certificate not found")
+    for doc in docs:
+        old_path = doc.stored_path
+        db.delete(doc)
+        _delete_stored_path(old_path)
+    db.commit()
+    return {"deleted": True}
+
+
 def _stored_file(doc: LeadDocument) -> Path:
     root = Path(settings.STORAGE_DIR).resolve()
     path = Path(doc.stored_path or "").resolve()
@@ -1172,7 +1303,9 @@ def _stored_file(doc: LeadDocument) -> Path:
 def _doc_for_lead(db: Session, lid: UUID, doc_id: UUID, u: User) -> LeadDocument:
     lead = _project_for_user(db, lid, u)
     doc = db.get(LeadDocument, doc_id)
-    if not doc or doc.lead_id != lead.id or doc.document_type not in (PROJECT_DOC_TYPE, PROJECT_LOGO_DOC_TYPE):
+    if not doc or doc.lead_id != lead.id or doc.document_type not in (
+        PROJECT_DOC_TYPE, PROJECT_LOGO_DOC_TYPE, PROJECT_CERTIFICATE_DOC_TYPE,
+    ):
         raise HTTPException(404, "File not found")
     return doc
 

@@ -415,6 +415,72 @@ def test_progress_and_amc_are_separate_terms(env):
     assert out["amc_end_date"] == str(projects._plus_one_year(projects._today()))
 
 
+def test_amc_term_counts_one_year_from_date_received(env):
+    db = env["db"]
+    today = projects._today()
+
+    # Recent Date Received: completing starts Under AMC ending 1 year after
+    # the Date Received, not 1 year after today.
+    recent = env["conv_emp2"]
+    recent.enquiry_date = today - timedelta(days=180)
+    db.commit()
+    out = projects.set_project_status(
+        recent.id, projects.ProjectStatusIn(project_status="COMPLETED"), db, env["admin"],
+    )
+    assert out["amc_end_date"] == str(projects._plus_one_year(today - timedelta(days=180)))
+    assert out["amc_status"] == "UNDER_AMC"
+
+    # The manual editor's blank expiry defaults to the same received-based date.
+    projects.set_project_amc(
+        recent.id, projects.ProjectAmcIn(amc_status="NOT_UNDER_AMC"), db, env["admin"],
+    )
+    out = projects.set_project_amc(
+        recent.id, projects.ProjectAmcIn(amc_status="UNDER_AMC"), db, env["admin"],
+    )
+    assert out["amc_end_date"] == str(projects._plus_one_year(today - timedelta(days=180)))
+
+    # Old Date Received: the computed term is already past, so the project
+    # reads Not under AMC (while staying Completed) everywhere.
+    old = env["conv_unassigned"]
+    old.enquiry_date = today - timedelta(days=800)
+    db.commit()
+    out = projects.set_project_status(
+        old.id, projects.ProjectStatusIn(project_status="COMPLETED"), db, env["admin"],
+    )
+    assert out["amc_end_date"] == str(projects._plus_one_year(today - timedelta(days=800)))
+    assert out["amc_status"] == "NOT_UNDER_AMC"
+    stored = db.get(Lead, old.id)
+    assert stored.amc_status == "UNDER_AMC"
+    assert stored.amc_end_date == projects._plus_one_year(today - timedelta(days=800))
+
+    # A manual future expiry still overrides the automatic term...
+    custom_end = today + timedelta(days=30)
+    out = projects.set_project_amc(
+        old.id,
+        projects.ProjectAmcIn(amc_status="UNDER_AMC", amc_end_date=custom_end),
+        db, env["admin"],
+    )
+    assert out == {"id": str(old.id), "amc_status": "UNDER_AMC", "amc_end_date": str(custom_end)}
+
+    # ...but a blank manual expiry cannot resurrect the past automatic date.
+    with pytest.raises(projects.HTTPException) as err:
+        projects.set_project_amc(
+            old.id, projects.ProjectAmcIn(amc_status="UNDER_AMC"), db, env["admin"],
+        )
+    assert err.value.status_code == 400
+    assert "already past" in err.value.detail
+    assert db.get(Lead, old.id).amc_end_date == custom_end
+
+    # Created directly as Completed with an old Date Received: same rule.
+    created = projects.create_project(_project_body(
+        project_status="COMPLETED",
+        enquiry_date=today - timedelta(days=800),
+        contact_number="9123456799",
+    ), db, env["admin"])
+    assert created["amc_end_date"] == str(projects._plus_one_year(today - timedelta(days=800)))
+    assert created["amc_status"] == "NOT_UNDER_AMC"
+
+
 def test_project_configurations(env):
     db = env["db"]
     lead = env["conv_emp2"]
@@ -633,9 +699,11 @@ def test_project_location_save_search_and_validation(env):
         ),
         db, env["admin"],
     )
+    # Legacy city/location are kept in sync (city=district, location=address).
     assert out == {
         "id": str(lead.id), "address": "12 Anna Salai",
         "state": "Tamil Nadu", "district": "Virudhunagar", "area": "Sivakasi",
+        "city": "Virudhunagar", "location": "12 Anna Salai",
     }
 
     # Search matches the new area/district/state fields.
@@ -670,6 +738,7 @@ def test_project_location_save_search_and_validation(env):
     assert (stored.address, stored.state, stored.district, stored.area) == (
         "12 Anna Salai", "Tamil Nadu", "Virudhunagar", "Sivakasi",
     )
+    assert (stored.city, stored.location) == ("Virudhunagar", "12 Anna Salai")
 
     # An area without a district is rejected and changes nothing.
     with pytest.raises(projects.HTTPException) as err:
@@ -694,12 +763,18 @@ def test_project_location_save_search_and_validation(env):
         )
     assert err.value.status_code == 404
 
-    # Blank clears all four.
+    # Blank clears all four (and the synced legacy fields, so the clear
+    # sticks instead of being backfilled from city/location on listing).
     projects.set_project_location(
         lead.id, projects.ProjectLocationIn(), db, env["admin"],
     )
     stored = db.get(Lead, lead.id)
     assert (stored.address, stored.state, stored.district, stored.area) == ("", "", "", "")
+    assert (stored.city, stored.location) == ("", "")
+    listed = projects.list_projects(db=db, u=env["admin"])
+    item = [i for i in listed["items"] if i["id"] == str(lead.id)][0]
+    assert (item["address"], item["state"], item["district"], item["area"]) == ("", "", "", "")
+    assert (item["city"], item["location"]) == ("", "")
 
 
 def test_upload_image_and_audio_admin_only(env):
@@ -814,9 +889,10 @@ def test_create_project_full_details_and_listing(env):
     assert out["quantity_num"] == 4
     assert out["quotation_value"] == "2500000"
     assert out["project_status"] == "COMPLETED"
-    # Created directly as Completed -> Under AMC for a fresh 1-year term.
+    # Created directly as Completed -> Under AMC for 1 year from Date Received
+    # (the body fixture's enquiry_date is 2 days ago).
     assert out["amc_status"] == "UNDER_AMC"
-    assert out["amc_end_date"] == str(projects._plus_one_year(projects._today()))
+    assert out["amc_end_date"] == str(projects._plus_one_year(date.today() - timedelta(days=2)))
     assert out["contact_person"] == "Ravi Kumar\n9876543210"
 
     lead = db.get(Lead, UUID(out["id"]))
@@ -1075,6 +1151,97 @@ def test_company_logo_admin_only_and_image_only(env):
     assert db.query(LeadDocument).filter_by(lead_id=lead.id, document_type=projects.PROJECT_LOGO_DOC_TYPE).count() == 1
 
 
+def test_completion_certificate_upload_replace_delete_and_visibility(env):
+    db = env["db"]
+    created = projects.create_project(_project_body(contact_number="9123456790"), db, env["admin"])
+    lid = UUID(created["id"])
+
+    cert = asyncio.run(projects.upload_completion_certificate(
+        lid, FakeUpload("completion.pdf", b"%PDF-1.4 certificate", "application/pdf"), db, env["admin"],
+    ))
+    assert cert["document_type"] == projects.PROJECT_CERTIFICATE_DOC_TYPE
+    cert_path = Path(db.get(LeadDocument, UUID(cert["id"])).stored_path)
+    assert cert_path.is_file()
+
+    # Exposed on the card as `certificate`, but kept out of View-files list.
+    item = next(i for i in projects.list_projects(db=db, u=env["admin"])["items"] if i["id"] == created["id"])
+    assert item["certificate"]["id"] == cert["id"]
+    assert item["files"] == [] and item["files_count"] == 0
+
+    # Employees can view/download the certificate (read-only).
+    emp_item = next(i for i in projects.list_projects(db=db, u=env["emp1"])["items"] if i["id"] == created["id"])
+    assert emp_item["certificate"]["id"] == cert["id"]
+    resp = projects.get_project_file_content(lid, UUID(cert["id"]), "", db, env["emp1"])
+    assert "pdf" in (resp.media_type or "")
+
+    # Re-upload replaces the previous row and deletes the old file.
+    cert2 = asyncio.run(projects.upload_completion_certificate(
+        lid, FakeUpload("completion-v2.pdf", b"%PDF-1.4 new", "application/pdf"), db, env["admin"],
+    ))
+    cert2_path = Path(db.get(LeadDocument, UUID(cert2["id"])).stored_path)
+    assert not cert_path.exists()
+    assert db.query(LeadDocument).filter_by(
+        lead_id=lid, document_type=projects.PROJECT_CERTIFICATE_DOC_TYPE).count() == 1
+    item = next(i for i in projects.list_projects(db=db, u=env["admin"])["items"] if i["id"] == created["id"])
+    assert item["certificate"]["id"] == cert2["id"]
+
+    out = projects.delete_completion_certificate(lid, db, env["admin"])
+    assert out == {"deleted": True}
+    assert not cert2_path.exists()
+    assert db.query(LeadDocument).filter_by(
+        lead_id=lid, document_type=projects.PROJECT_CERTIFICATE_DOC_TYPE).count() == 0
+    item = next(i for i in projects.list_projects(db=db, u=env["admin"])["items"] if i["id"] == created["id"])
+    assert item["certificate"] is None
+    with pytest.raises(projects.HTTPException) as err:
+        projects.delete_completion_certificate(lid, db, env["admin"])
+    assert err.value.status_code == 404
+
+
+def test_completion_certificate_admin_only_types_and_size(env):
+    db = env["db"]
+    lead = env["conv_emp2"]
+
+    # Employees cannot upload.
+    with pytest.raises(projects.HTTPException) as err:
+        asyncio.run(projects.upload_completion_certificate(
+            lead.id, FakeUpload("c.pdf", b"%PDF", "application/pdf"), db, env["emp2"],
+        ))
+    assert err.value.status_code == 403
+
+    # Only PDF / image types are accepted.
+    for name, ctype in [
+        ("evil.exe", "application/octet-stream"),
+        ("notes.mp3", "audio/mpeg"),
+        ("doc.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    ]:
+        with pytest.raises(projects.HTTPException) as err:
+            asyncio.run(projects.upload_completion_certificate(
+                lead.id, FakeUpload(name, b"x", ctype), db, env["admin"],
+            ))
+        assert err.value.status_code == 400
+
+    # Hard 2 MB cap is enforced while streaming -> 413.
+    big = b"x" * (projects.CERTIFICATE_MAX_BYTES + 1)
+    with pytest.raises(projects.HTTPException) as err:
+        asyncio.run(projects.upload_completion_certificate(
+            lead.id, FakeUpload("big.pdf", big, "application/pdf"), db, env["admin"],
+        ))
+    assert err.value.status_code == 413
+    assert db.query(LeadDocument).filter_by(
+        lead_id=lead.id, document_type=projects.PROJECT_CERTIFICATE_DOC_TYPE).count() == 0
+
+    # A valid image upload succeeds; employees still cannot delete it.
+    cert = asyncio.run(projects.upload_completion_certificate(
+        lead.id, FakeUpload("ok.png", b"\x89PNG", "image/png"), db, env["admin"],
+    ))
+    assert cert["kind"] == "image"
+    with pytest.raises(projects.HTTPException) as err:
+        projects.delete_completion_certificate(lead.id, db, env["emp2"])
+    assert err.value.status_code == 403
+    assert db.query(LeadDocument).filter_by(
+        lead_id=lead.id, document_type=projects.PROJECT_CERTIFICATE_DOC_TYPE).count() == 1
+
+
 def test_added_project_excluded_from_all_lead_views(env):
     from app.api import dashboard, leads
 
@@ -1229,10 +1396,88 @@ def test_backfill_completed_projects_get_amc_term(env):
     assert listed["summary"]["not_under_amc"] == 1
 
     # Re-running the backfill is a no-op for rows already stamped.
+    ctx = MigrationContext.configure(db.connection())
     with Operations.context(ctx):
         module.upgrade()
     db.expire_all()
     assert db.get(Lead, recent.id).amc_end_date == projects._plus_one_year(recent_day)
+
+
+def test_backfill_amc_term_from_date_received(env):
+    import importlib.util
+    from datetime import datetime
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    db = env["db"]
+    today = projects._today()
+    recent_received = today - timedelta(days=180)
+    old_received = today - timedelta(days=800)
+    no_received_updated = today - timedelta(days=180)
+
+    # Completed with a recent Date Received and a manually picked far-future
+    # expiry: the backfill restamps it to Date Received + 1 year.
+    recent = env["conv_emp1_completed"]
+    recent.enquiry_date = recent_received
+    recent.amc_status = "UNDER_AMC"
+    recent.amc_end_date = today + timedelta(days=3650)
+    # Completed with an old Date Received: restamped, but already past.
+    old = env["conv_emp2"]
+    old.project_status = "COMPLETED"
+    old.enquiry_date = old_received
+    old.amc_status = "NOT_UNDER_AMC"
+    old.amc_end_date = None
+    # Completed with no Date Received: falls back to updated_at.
+    no_received = env["conv_unassigned"]
+    no_received.project_status = "COMPLETED"
+    no_received.enquiry_date = None
+    no_received.updated_at = datetime(
+        no_received_updated.year, no_received_updated.month, no_received_updated.day, 10, 0,
+    )
+    no_received.amc_status = "NOT_UNDER_AMC"
+    no_received.amc_end_date = None
+    # OnGoing: untouched.
+    ongoing = db.query(Lead).filter(Lead.project_status == "ONGOING").first()
+    ongoing.amc_status = "NOT_UNDER_AMC"
+    ongoing.amc_end_date = None
+    db.commit()
+
+    path = Path(__file__).resolve().parents[1] / "alembic/versions/p14a2b3c4d5e6_project_amc_from_received.py"
+    spec = importlib.util.spec_from_file_location("project_amc_from_received", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ctx = MigrationContext.configure(db.connection())
+    with Operations.context(ctx):
+        module.upgrade()
+    db.expire_all()
+
+    recent = db.get(Lead, recent.id)
+    assert recent.amc_status == "UNDER_AMC"
+    assert recent.amc_end_date == projects._plus_one_year(recent_received)
+    old = db.get(Lead, old.id)
+    assert (old.amc_status, old.amc_end_date) == (
+        "UNDER_AMC", projects._plus_one_year(old_received),
+    )
+    no_received = db.get(Lead, no_received.id)
+    assert no_received.amc_end_date == projects._plus_one_year(no_received_updated)
+    assert (db.get(Lead, ongoing.id).amc_status, db.get(Lead, ongoing.id).amc_end_date) == (
+        "NOT_UNDER_AMC", None,
+    )
+
+    # The old project's term is past, so it reads Not under AMC.
+    listed = projects.list_projects(db=db, u=env["admin"])
+    by_id = {row["id"]: row for row in listed["items"]}
+    assert by_id[str(recent.id)]["amc_status"] == "UNDER_AMC"
+    assert by_id[str(old.id)]["amc_status"] == "NOT_UNDER_AMC"
+    assert by_id[str(no_received.id)]["amc_status"] == "UNDER_AMC"
+
+    # Re-running the backfill recomputes the same dates (idempotent).
+    ctx = MigrationContext.configure(db.connection())
+    with Operations.context(ctx):
+        module.upgrade()
+    db.expire_all()
+    assert db.get(Lead, recent.id).amc_end_date == projects._plus_one_year(recent_received)
 
 
 def test_employee_can_view_other_employees_converted_lead_read_only(env):
